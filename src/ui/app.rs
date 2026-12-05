@@ -584,10 +584,10 @@ impl CmcQuantApp {
             fields: vec![
                 ("VWAP Price".into(), format_price(rep.spread.vwap)),
                 (
-                    "Max Spread".into(),
+                    "Spread (excl. outliers)".into(),
                     format!(
-                        "{:.3}% ({:.1} bps)",
-                        rep.spread.max_min_spread_pct, rep.spread.spread_bps
+                        "{:.1} bps (full range {:.1} bps)",
+                        rep.spread.robust_spread_bps, rep.spread.spread_bps
                     ),
                 ),
                 (

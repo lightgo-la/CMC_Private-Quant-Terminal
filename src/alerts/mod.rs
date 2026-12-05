@@ -474,9 +474,10 @@ impl LiquidityAlertRule {
             fields: vec![
                 ("VWAP Reference".into(), format_price(rep.spread.vwap)),
                 (
-                    "Min~Max Spread".into(),
+                    "Spread (excl. outliers)".into(),
                     format!(
-                        "{} ~ {} ({:.1} bps)",
+                        "{:.1} bps · full range {} ~ {} ({:.1} bps)",
+                        rep.spread.robust_spread_bps,
                         format_price(rep.spread.min_price),
                         format_price(rep.spread.max_price),
                         rep.spread.spread_bps

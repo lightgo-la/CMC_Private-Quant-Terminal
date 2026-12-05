@@ -322,8 +322,13 @@ fn render_asset_selector_strip(
                 .interact(Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text(format!(
-                    "{} ({})\nLive venues: {} · HHI: {:.0} · Spread: {:.1} bps",
-                    r.name, r.category, r.market_count, r.hhi.hhi_10000, r.spread.spread_bps
+                    "{} ({})\nLive venues: {} · HHI: {:.0} · Spread: {:.1} bps (full range {:.1} bps)",
+                    r.name,
+                    r.category,
+                    r.market_count,
+                    r.hhi.hhi_10000,
+                    r.spread.robust_spread_bps,
+                    r.spread.spread_bps
                 ));
             if click_resp.hovered() && !is_sel {
                 ui.painter().rect_stroke(
@@ -662,12 +667,12 @@ fn render_liquidity_verdict_banner(
 
     let price_detail = match (min_venue, max_venue) {
         (Some(lo), Some(hi)) if selected.market_count > 1 => format!(
-            "Low {} ({}) ↔ High {} ({}) spread {:.3}% ({:.1} bps).",
+            "Spread {:.1} bps without outlier venues; full range Low {} ({}) ↔ High {} ({}) {:.1} bps.",
+            selected.spread.robust_spread_bps,
             lo.exchange,
             format_price(lo.price_usd),
             hi.exchange,
             format_price(hi.price_usd),
-            selected.spread.max_min_spread_pct,
             selected.spread.spread_bps
         ),
         _ => "Single venue reference.".to_string(),
@@ -899,9 +904,11 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
         card_frame_in(&cols[1]).show(&mut cols[1], |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(KPI_CARD_MIN_HEIGHT);
-            let sp_col = if selected.spread.spread_bps > 80.0 {
+            // Headline = spread without Tukey outlier venues (what risk and alerts use); the
+            // full max-min range is often set by one thin wrapped-token pool.
+            let sp_col = if selected.spread.robust_spread_bps > 80.0 {
                 pal1.accent_crimson
-            } else if selected.spread.spread_bps > 35.0 {
+            } else if selected.spread.robust_spread_bps > 35.0 {
                 pal1.accent_amber
             } else {
                 pal1.accent_emerald
@@ -915,16 +922,15 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                         .color(pal1.text_secondary),
                 );
                 if selected.delta.has_prior {
-                    delta_pill(ui, selected.delta.d_spread_bps, "bps", 1, true, 0.4);
+                    delta_pill(ui, selected.delta.d_robust_spread_bps, "bps", 1, true, 0.4);
                 }
             });
             fitted_label(
                 ui,
                 &format!(
-                    "{:.3}%  ({:.1} bps · Robust {:.1} bps)",
-                    selected.spread.max_min_spread_pct,
-                    selected.spread.spread_bps,
-                    selected.spread.robust_spread_bps
+                    "{:.1} bps  (full range {:.1} bps)",
+                    selected.spread.robust_spread_bps,
+                    selected.spread.spread_bps
                 ),
                 18.0_f32,
                 10.8_f32,
@@ -1008,7 +1014,8 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                     .fill(r_col)
                     .desired_height(8.0_f32),
             );
-            let hist_spreads: Vec<f64> = selected.history.iter().map(|h| h.spread_bps).collect();
+            let hist_spreads: Vec<f64> =
+                selected.history.iter().map(|h| h.robust_spread_bps).collect();
             ui.horizontal_wrapped(|ui| {
                 if hist_spreads.len() >= 2 {
                     mini_sparkline(
@@ -1341,7 +1348,7 @@ fn render_deviation_boxplot_with_venues(
             )
             .name(format!(
                 "{} | HHI {:.0} | Spread {:.1}bps",
-                r.symbol, r.hhi.hhi_10000, r.spread.spread_bps
+                r.symbol, r.hhi.hhi_10000, r.spread.robust_spread_bps
             ))
             .box_width(0.48)
             .whisker_width(0.28)
@@ -1720,7 +1727,7 @@ fn render_hhi_vs_spread_matrix(
 ) {
     let pal = palette(ui);
     ui.label(
-        RichText::new("X-Axis: HHI Concentration (1,500 · 2,500 DOJ/FTC thresholds) × Y-Axis: Max Cross-Venue Spread (bps) · Click bubble to select")
+        RichText::new("X-Axis: HHI Concentration (1,500 · 2,500 DOJ/FTC thresholds) × Y-Axis: Cross-Venue Spread excl. outliers (bps) · Click bubble to select")
             .size(10.8_f32)
             .color(pal.text_muted),
     );
@@ -1744,7 +1751,7 @@ fn render_hhi_vs_spread_matrix(
                 rep_idx: i,
                 symbol: r.symbol.clone(),
                 hhi: r.hhi.hhi_10000,
-                spread_bps: r.spread.spread_bps,
+                spread_bps: r.spread.robust_spread_bps,
                 vol_usd: r.total_volume_24h,
                 risk_score: r.risk_score,
                 risk_level: r.risk_level,
@@ -1757,7 +1764,7 @@ fn render_hhi_vs_spread_matrix(
         .height(plot_height)
         .legend(Legend::default())
         .x_axis_label("HHI Liquidity Concentration (0 ~ 10,000)")
-        .y_axis_label("Max Cross-Venue Spread (bps)")
+        .y_axis_label("Spread excl. outliers (bps)")
         .label_formatter(move |_name, pt| {
             if let Some(best) = bubbles_hover.iter().min_by(|a, b| {
                 let da = ((a.hhi - pt.x) / 300.0).hypot((a.spread_bps - pt.y) / 8.0);

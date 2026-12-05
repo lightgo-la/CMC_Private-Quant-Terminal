@@ -1481,8 +1481,8 @@ fn render_inspector_panel(
         }, |ui| {
             if let Some(liq) = matched_liq {
                 let btn_lbl = format!(
-                    "{} Basis {:.1}bps · HHI {:.0} ↗",
-                    liq.symbol, liq.spread.spread_bps, liq.hhi.hhi_10000
+                    "{} Spread {:.1}bps · HHI {:.0} ↗",
+                    liq.symbol, liq.spread.robust_spread_bps, liq.hhi.hhi_10000
                 );
                 if gold_action_button(ui, &btn_lbl, false) {
                     jump_liq_sym = Some(liq.symbol.clone());
