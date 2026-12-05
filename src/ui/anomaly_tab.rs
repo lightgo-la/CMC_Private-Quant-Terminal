@@ -2,7 +2,7 @@ use crate::alerts::{AlertChannelsConfig, AnomalyAlertRule, AnomalyTriggerScope};
 use crate::stats::online::{AssetAnomalyTracker, TickMetricPoint};
 use crate::ui::theme::{
     accent_bar, alert_drawer_frame, card_frame, channel_toggle_chip, gold_action_button,
-    insight_banner, kpi_card, loading_card, section_heading, segmented_control, sortable_header,
+    insight_banner, kpi_card, leading_trailing_row, loading_card, section_heading, segmented_control, sortable_header,
     status_pill, zscore_meter, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON, ACCENT_CYAN,
     ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD, ACCENT_GOLD_METALLIC, ACCENT_ROSE,
     ACCENT_TELEGRAM, ACCENT_VIOLET, ACCENT_WHATSAPP, BG_CANVAS, BG_CARD, BORDER_STRONG,
@@ -513,7 +513,9 @@ fn render_anomaly_alert_drawer(
             },
         );
 
-        ui.horizontal_wrapped(|ui| {
+        let mut open_center = false;
+        let mut send_now = false;
+        leading_trailing_row(ui, "anomaly_alert_drawer_head", 360.0_f32, |ui| {
             if ui
                 .checkbox(
                     &mut rule.enabled,
@@ -568,19 +570,24 @@ fn render_anomaly_alert_drawer(
                 },
             );
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button("채널 토큰·웹훅 설정")
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    actions.open_mcp_center = true;
-                }
-                if gold_action_button(ui, &format!("{sel_sym} 브리핑 즉시 발송"), false) {
-                    actions.send_test_alert_for_selected = true;
-                }
-            });
+        }, |ui| {
+            if ui
+                .button("채널 토큰·웹훅 설정")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                open_center = true;
+            }
+            if gold_action_button(ui, &format!("{sel_sym} 브리핑 즉시 발송"), false) {
+                send_now = true;
+            }
         });
+        if open_center {
+            actions.open_mcp_center = true;
+        }
+        if send_now {
+            actions.send_test_alert_for_selected = true;
+        }
 
         ui.add_space(6.0_f32);
 
@@ -682,21 +689,26 @@ fn render_watchlist_panel(
 
     card_frame().show(ui, |ui| {
         accent_bar(ui, ACCENT_GOLD_METALLIC);
-        ui.horizontal(|ui| {
-            section_heading(ui, "실시간 감시 워치리스트", ACCENT_GOLD);
-            status_pill(
-                ui,
-                &format!("{}/{}", visible.len(), trackers.len()),
-                ACCENT_GOLD,
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        leading_trailing_row(
+            ui,
+            "watchlist_head",
+            200.0_f32,
+            |ui| {
+                section_heading(ui, "실시간 감시 워치리스트", ACCENT_GOLD);
+                status_pill(
+                    ui,
+                    &format!("{}/{}", visible.len(), trackers.len()),
+                    ACCENT_GOLD,
+                );
+            },
+            |ui| {
                 ui.label(
                     RichText::new("+비교 · 클릭선택")
                         .size(10.0_f32)
                         .color(TEXT_MUTED),
                 );
-            });
-        });
+            },
+        );
 
         ui.add_space(5.0_f32);
         ui.horizontal(|ui| {
@@ -1032,7 +1044,7 @@ fn render_inspector_panel(
                 ACCENT_GOLD_METALLIC
             },
         );
-        ui.horizontal_wrapped(|ui| {
+        leading_trailing_row(ui, "inspector_head", 260.0_f32, |ui| {
             ui.label(
                 RichText::new(format!("{} · {}", tr.symbol, tr.name))
                     .strong()
@@ -1080,26 +1092,25 @@ fn render_inspector_panel(
                     .color(TEXT_MUTED),
                 );
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tr.latest_change_24h.abs() > 1e-6 {
-                    status_pill(
-                        ui,
-                        &format!("24h {:+.2}%", tr.latest_change_24h),
-                        if tr.latest_change_24h >= 0.0 {
-                            ACCENT_EMERALD
-                        } else {
-                            ACCENT_CRIMSON
-                        },
-                    );
-                }
-                ui.label(
-                    RichText::new(format_price(tr.latest_price))
-                        .monospace()
-                        .strong()
-                        .size(18.0_f32)
-                        .color(TEXT_GOLD_STRONG),
+        }, |ui| {
+            if tr.latest_change_24h.abs() > 1e-6 {
+                status_pill(
+                    ui,
+                    &format!("24h {:+.2}%", tr.latest_change_24h),
+                    if tr.latest_change_24h >= 0.0 {
+                        ACCENT_EMERALD
+                    } else {
+                        ACCENT_CRIMSON
+                    },
                 );
-            });
+            }
+            ui.label(
+                RichText::new(format_price(tr.latest_price))
+                    .monospace()
+                    .strong()
+                    .size(18.0_f32)
+                    .color(TEXT_GOLD_STRONG),
+            );
         });
         ui.add_space(3.0_f32);
         ui.label(

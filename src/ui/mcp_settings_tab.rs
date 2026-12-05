@@ -8,7 +8,7 @@ use crate::stats::online::AssetAnomalyTracker;
 use crate::ui::custom_alerts::render_custom_alerts_card;
 use crate::ui::theme::{
     accent_bar, card_frame, gold_action_button, insight_banner, live_dot, section_heading,
-    segmented_control, status_pill, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON,
+    leading_trailing_row, segmented_control, status_pill, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON,
     ACCENT_CYAN, ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD, ACCENT_GOLD_METALLIC,
     ACCENT_TELEGRAM, ACCENT_VIOLET, ACCENT_WHATSAPP, BG_INSET, BORDER_SUBTLE, TEXT_GOLD_STRONG,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -192,14 +192,19 @@ fn render_messenger_channels_card(
 
     card_frame().show(ui, |ui| {
         accent_bar(ui, ACCENT_GOLD);
-        ui.horizontal(|ui| {
-            section_heading(
-                ui,
-                "메신저 알림 채널 연동 (Telegram · Discord · WhatsApp)",
-                ACCENT_GOLD,
-            );
-            status_pill(ui, "OS 암호화 금고", ACCENT_EMERALD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        leading_trailing_row(
+            ui,
+            "messenger_card_head",
+            220.0_f32,
+            |ui| {
+                section_heading(
+                    ui,
+                    "메신저 알림 채널 연동 (Telegram · Discord · WhatsApp)",
+                    ACCENT_GOLD,
+                );
+                status_pill(ui, "OS 암호화 금고", ACCENT_EMERALD);
+            },
+            |ui| {
                 if ui
                     .small_button(if reveal_secrets {
                         "토큰 숨김"
@@ -212,8 +217,8 @@ fn render_messenger_channels_card(
                     reveal_secrets = !reveal_secrets;
                     ui.data_mut(|d| d.insert_temp(reveal_id, reveal_secrets));
                 }
-            });
-        });
+            },
+        );
 
         ui.add_space(5.0_f32);
 
@@ -749,7 +754,10 @@ fn render_right_inspector_card(
         let log_label = format!("알림 발송 로그 ({})", delivery_logs.len());
         let tl_label = format!("이상치 타임라인 ({})", anomalies.len());
 
-        ui.horizontal_wrapped(|ui| {
+        let mut clear_logs = false;
+        let mut clear_timeline = false;
+        let tab_now = tab;
+        leading_trailing_row(ui, "mcp_inspector_head", 220.0_f32, |ui| {
             if segmented_control(
                 ui,
                 &mut tab,
@@ -762,26 +770,31 @@ fn render_right_inspector_card(
                 ui.data_mut(|d| d.insert_temp(tab_id, tab));
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tab == RightInspectorTab::AlertLogs
-                    && !delivery_logs.is_empty()
-                    && ui
-                        .small_button("로그 비우기")
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                {
-                    actions.clear_delivery_logs = true;
-                } else if tab == RightInspectorTab::AnomalyTimeline
-                    && !anomalies.is_empty()
-                    && ui
-                        .small_button("타임라인 비우기")
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                {
-                    actions.clear_anomalies = true;
-                }
-            });
+        }, |ui| {
+            if tab_now == RightInspectorTab::AlertLogs
+                && !delivery_logs.is_empty()
+                && ui
+                    .small_button("로그 비우기")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+            {
+                clear_logs = true;
+            } else if tab_now == RightInspectorTab::AnomalyTimeline
+                && !anomalies.is_empty()
+                && ui
+                    .small_button("타임라인 비우기")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+            {
+                clear_timeline = true;
+            }
         });
+        if clear_logs {
+            actions.clear_delivery_logs = true;
+        }
+        if clear_timeline {
+            actions.clear_anomalies = true;
+        }
 
         ui.add_space(6.0_f32);
 

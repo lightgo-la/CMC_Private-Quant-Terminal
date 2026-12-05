@@ -306,12 +306,38 @@ pub fn alert_drawer_frame(rule_enabled: bool) -> Frame {
         .inner_margin(Margin::symmetric(16, 12))
 }
 
-/// Recessed champagne pill switcher (`#EEE5D2` trough with elevated porcelain active tab).
+/// Width a one-line segmented control with `labels` needs (text + button padding + frame).
+fn segmented_control_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let font = FontId::proportional(11.5_f32);
+    let pad = ui.spacing().button_padding.x * 2.0_f32 + 3.0_f32;
+    let text: f32 = labels
+        .iter()
+        .map(|l| {
+            ui.fonts(|f| f.layout_no_wrap((*l).to_owned(), font.clone(), Color32::WHITE).size().x)
+                + pad
+        })
+        .sum();
+    text + 2.0_f32 * 3.0_f32 + 4.0_f32
+}
+
+/// Recessed pill switcher. Responsive: when it does not fit the space left on the current row
+/// it starts a new row (inside wrapping layouts), and when it would not fit even a full row it
+/// collapses into a drop-down, so it never pushes its card wider than the window.
 pub fn segmented_control<T: Copy + PartialEq>(
     ui: &mut Ui,
     current: &mut T,
     options: &[(T, &str)],
 ) -> bool {
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let needed = segmented_control_width(ui, &labels);
+    if needed > ui.available_width() + 0.5_f32 {
+        let full_row = ui.max_rect().width();
+        if ui.layout().main_wrap && needed <= full_row + 0.5_f32 {
+            ui.end_row();
+        } else if needed > full_row + 0.5_f32 || !ui.layout().main_wrap {
+            return compact_choice(ui, current, options);
+        }
+    }
     let mut changed = false;
     Frame::NONE
         .fill(BG_SEGMENT_TRACK)
@@ -362,6 +388,118 @@ pub fn segmented_control<T: Copy + PartialEq>(
             });
         });
     changed
+}
+
+/// Drop-down fallback for [`segmented_control`] in narrow space.
+fn compact_choice<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    let selected_label = options
+        .iter()
+        .find(|(v, _)| *v == *current)
+        .map(|(_, l)| *l)
+        .unwrap_or("");
+    let salt = options.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("|");
+    let width = ui.available_width().clamp(110.0_f32, 260.0_f32);
+    egui::ComboBox::from_id_salt(("segmented_compact", salt))
+        .selected_text(
+            RichText::new(selected_label)
+                .size(11.5_f32)
+                .strong()
+                .color(TEXT_GOLD_STRONG),
+        )
+        .width(width)
+        .show_ui(ui, |ui| {
+            for &(val, label) in options {
+                if ui.selectable_label(*current == val, label).clicked() && *current != val {
+                    *current = val;
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
+/// Lays out `leading` content and right-aligned `trailing` controls on one line when both fit,
+/// otherwise puts `trailing` on its own line below. The trailing width is measured every frame
+/// and remembered, so the decision uses the previous frame's size (immediate mode).
+pub fn leading_trailing_row(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    min_leading_width: f32,
+    leading: impl FnOnce(&mut Ui),
+    trailing: impl FnOnce(&mut Ui),
+) {
+    let id = ui.id().with(("leading_trailing_row", id_salt));
+    let remembered: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0_f32);
+    let avail = ui.available_width();
+    let gap = ui.spacing().item_spacing.x * 2.0_f32;
+    let inline = remembered > 0.0_f32 && avail - remembered - gap >= min_leading_width;
+
+    let measured = if inline {
+        ui.horizontal(|ui| {
+            let left_w = (avail - remembered - gap).max(0.0_f32);
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, 0.0_f32),
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                leading,
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.scope(trailing).response.rect.width()
+            })
+            .inner
+        })
+        .inner
+    } else {
+        ui.horizontal_wrapped(leading);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true), |ui| {
+            ui.scope(trailing).response.rect.width()
+        })
+        .inner
+    };
+    if (measured - remembered).abs() > 0.5_f32 {
+        ui.data_mut(|d| d.insert_temp(id, measured));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// One-line label that shrinks its font (down to `min_size`) to fit the available width instead
+/// of wrapping character by character in narrow cards; if still too long it is elided (the full
+/// text shows on hover).
+#[allow(clippy::too_many_arguments)]
+pub fn fitted_label(
+    ui: &mut Ui,
+    text: &str,
+    base_size: f32,
+    min_size: f32,
+    monospace: bool,
+    strong: bool,
+    color: Color32,
+) -> egui::Response {
+    let avail = ui.available_width().max(1.0_f32);
+    let font = if monospace {
+        FontId::monospace(base_size)
+    } else {
+        FontId::proportional(base_size)
+    };
+    let natural = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font, color).size().x);
+    let size = fitted_font_size(base_size, min_size, natural, avail);
+    let mut rt = RichText::new(text).size(size);
+    if monospace {
+        rt = rt.monospace();
+    }
+    if strong {
+        rt = rt.strong();
+    }
+    ui.add(egui::Label::new(rt.color(color)).wrap_mode(egui::TextWrapMode::Truncate))
+}
+
+/// Font size that makes text of width `natural_width` (at `base_size`) fit `available_width`.
+pub fn fitted_font_size(base_size: f32, min_size: f32, natural_width: f32, available_width: f32) -> f32 {
+    if natural_width <= available_width || natural_width <= 0.0_f32 {
+        base_size
+    } else {
+        (base_size * available_width / natural_width).clamp(min_size.min(base_size), base_size)
+    }
 }
 
 /// Clean architectural card title with a vertical 3px gold/semantic marker.
@@ -491,23 +629,26 @@ pub fn insight_banner(
         })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                status_pill(ui, badge, accent);
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(headline)
-                            .strong()
-                            .size(14.0_f32)
-                            .color(TEXT_PRIMARY),
-                    );
-                    if !subtext.is_empty() {
-                        ui.label(RichText::new(subtext).size(11.5_f32).color(TEXT_SECONDARY));
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    add_right_actions(ui);
-                });
-            });
+            leading_trailing_row(
+                ui,
+                ("insight_banner", headline),
+                360.0_f32,
+                |ui| {
+                    status_pill(ui, badge, accent);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(headline)
+                                .strong()
+                                .size(14.0_f32)
+                                .color(TEXT_PRIMARY),
+                        );
+                        if !subtext.is_empty() {
+                            ui.label(RichText::new(subtext).size(11.5_f32).color(TEXT_SECONDARY));
+                        }
+                    });
+                },
+                add_right_actions,
+            );
         })
         .response;
 
@@ -669,13 +810,7 @@ pub fn kpi_card(
                 .color(TEXT_SECONDARY),
         );
         ui.add_space(2.0_f32);
-        ui.label(
-            RichText::new(value)
-                .monospace()
-                .size(20.0_f32)
-                .strong()
-                .color(accent),
-        );
+        fitted_label(ui, value, 20.0_f32, 12.0_f32, true, true, accent);
 
         let (rule_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0_f32), Sense::hover());
@@ -945,6 +1080,109 @@ pub fn sortable_header(ui: &mut Ui, label: &str, active: bool, desc: bool) -> bo
     .on_hover_cursor(CursorIcon::PointingHand)
     .on_hover_text("클릭하여 정렬 순서 변경")
     .clicked()
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn fitted_font_size_shrinks_only_when_needed() {
+        assert_eq!(fitted_font_size(20.0, 12.0, 150.0, 200.0), 20.0);
+        assert!((fitted_font_size(20.0, 12.0, 300.0, 240.0) - 16.0).abs() < 1e-4);
+        assert_eq!(fitted_font_size(20.0, 12.0, 1000.0, 100.0), 12.0, "floor at min size");
+        assert_eq!(fitted_font_size(20.0, 12.0, 0.0, 10.0), 20.0);
+    }
+
+    fn run_frame(width: f32, f: impl FnMut(&mut Ui)) -> egui::Context {
+        let ctx = egui::Context::default();
+        let mut f = f;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| f(ui));
+            });
+        }
+        ctx
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Mode {
+        A,
+        B,
+        C,
+    }
+
+    const OPTS: [(Mode, &str); 3] = [
+        (Mode::A, "개별 듀얼 비교 차트 모드"),
+        (Mode::B, "다중 Z-Score 비교 차트 모드"),
+        (Mode::C, "상대 수익률(%) 비교 차트 모드"),
+    ];
+
+    #[test]
+    fn segmented_control_never_exceeds_available_width() {
+        for width in [260.0_f32, 420.0, 900.0] {
+            let mut widest = 0.0_f32;
+            let mut avail = 0.0_f32;
+            let mut mode = Mode::A;
+            run_frame(width, |ui| {
+                avail = ui.available_width();
+                let r = ui.scope(|ui| {
+                    segmented_control(ui, &mut mode, &OPTS);
+                });
+                widest = r.response.rect.width();
+            });
+            assert!(
+                widest <= avail + 1.0,
+                "width {width}: control {widest} > available {avail}"
+            );
+        }
+    }
+
+    #[test]
+    fn leading_trailing_row_stays_within_width_and_inlines_when_room() {
+        for width in [300.0_f32, 1400.0] {
+            let mut used = 0.0_f32;
+            let mut avail = 0.0_f32;
+            run_frame(width, |ui| {
+                avail = ui.available_width();
+                let r = ui.scope(|ui| {
+                    leading_trailing_row(
+                        ui,
+                        "t",
+                        120.0,
+                        |ui| {
+                            for i in 0..8 {
+                                let _ = ui.button(format!("자산 칩 {i}"));
+                            }
+                        },
+                        |ui| {
+                            let _ = ui.button("실시간 새로고침");
+                            let _ = ui.button("JSON 내보내기");
+                        },
+                    );
+                });
+                used = r.response.rect.width();
+            });
+            assert!(used <= avail + 1.0, "width {width}: row {used} > available {avail}");
+        }
+    }
+
+    #[test]
+    fn fitted_label_does_not_overflow_narrow_cards() {
+        let mut w = 0.0_f32;
+        let mut avail = 0.0_f32;
+        run_frame(220.0, |ui| {
+            avail = ui.available_width();
+            w = fitted_label(ui, "+0.00σ  (+0.0 bps) 1234567890", 20.0, 6.0, true, true, Color32::RED)
+                .rect
+                .width();
+        });
+        assert!(w <= avail + 1.0, "{w} > {avail}");
+    }
 }
 
 #[cfg(test)]

@@ -84,7 +84,28 @@ fn configure_korean_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Appends a line to `%LOCALAPPDATA%/CMCPrivateQuantTerminal/crash.log`. The release build has
+/// no console (`windows_subsystem = "windows"`), so panics and eframe errors would otherwise
+/// vanish without a trace.
+fn append_crash_log(line: &str) {
+    use std::io::Write;
+    let path = cmc_private_quant_terminal::storage::default_sqlite_db_path().with_file_name("crash.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "[{}] {line}", chrono::Utc::now().to_rfc3339());
+    }
+}
+
+fn install_crash_logging() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        append_crash_log(&format!("PANIC {info}\n{backtrace}"));
+        default_hook(info);
+    }));
+}
+
 fn main() -> eframe::Result<()> {
+    install_crash_logging();
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -102,7 +123,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "CMC Private Quant Terminal",
         native_options,
         Box::new(move |cc| {
@@ -110,5 +131,9 @@ fn main() -> eframe::Result<()> {
             configure_korean_fonts(&cc.egui_ctx);
             Ok(Box::new(CmcQuantApp::new(Arc::clone(&rt))))
         }),
-    )
+    );
+    if let Err(e) = &result {
+        append_crash_log(&format!("eframe exited with error: {e}"));
+    }
+    result
 }

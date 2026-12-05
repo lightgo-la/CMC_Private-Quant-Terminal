@@ -263,15 +263,14 @@ fn render_rule_row(
                     .on_hover_text("드래그하거나 더블클릭해 직접 입력")
                     .changed();
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button(RichText::new("삭제").color(ACCENT_CRIMSON))
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        *delete_idx = Some(idx);
-                    }
-                });
+                ui.separator();
+                if ui
+                    .small_button(RichText::new("삭제").color(ACCENT_CRIMSON))
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    *delete_idx = Some(idx);
+                }
             });
 
             if rule.metric == CustomMetric::ChangeFromReferencePct {

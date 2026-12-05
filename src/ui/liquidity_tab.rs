@@ -2,7 +2,7 @@ use crate::alerts::{AlertChannelsConfig, ConditionJoinMode, LiquidityAlertRule};
 use crate::stats::liquidity::{AssetLiquidityReport, ConcentrationGrade, MarketType, RiskLevel};
 use crate::ui::theme::{
     accent_bar, alert_drawer_frame, card_frame, channel_toggle_chip, gold_action_button, hhi_gauge,
-    insight_banner, loading_card, section_heading, segmented_control, sortable_header, status_pill,
+    insight_banner, leading_trailing_row, fitted_label, loading_card, section_heading, segmented_control, sortable_header, status_pill,
     ACCENT_AMBER, ACCENT_CRIMSON, ACCENT_CYAN, ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD,
     ACCENT_GOLD_METALLIC, ACCENT_ROSE, ACCENT_TELEGRAM, ACCENT_VIOLET, ACCENT_WHATSAPP, BG_CARD,
     BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, KPI_CARD_MIN_HEIGHT, TEXT_GOLD_STRONG,
@@ -231,7 +231,7 @@ fn render_asset_selector_strip(
     show_alert_drawer: &mut bool,
     actions: &mut LiquidityTabActions,
 ) {
-    ui.horizontal_wrapped(|ui| {
+    leading_trailing_row(ui, "liquidity_asset_strip", 300.0_f32, |ui| {
         ui.label(
             RichText::new("상세 분석 자산")
                 .strong()
@@ -299,8 +299,8 @@ fn render_asset_selector_strip(
                 *selected_idx = idx;
             }
         }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    }, |ui| {
+        {
             let alert_btn = if alert_enabled {
                 "유동성 알림 ON · 조건"
             } else if *show_alert_drawer {
@@ -325,7 +325,7 @@ fn render_asset_selector_strip(
             {
                 actions.refresh_rwa_data = true;
             }
-        });
+        }
     });
 }
 
@@ -360,7 +360,9 @@ fn render_liquidity_alert_drawer(
             },
         );
 
-        ui.horizontal_wrapped(|ui| {
+        let mut open_center = false;
+        let mut send_now = false;
+        leading_trailing_row(ui, "liquidity_alert_drawer_head", 360.0_f32, |ui| {
             if ui
                 .checkbox(
                     &mut rule.enabled,
@@ -424,19 +426,24 @@ fn render_liquidity_alert_drawer(
                 },
             );
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button("채널 토큰·웹훅 설정")
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    actions.open_mcp_center = true;
-                }
-                if gold_action_button(ui, &format!("{sel_sym} 리포트 즉시 발송"), false) {
-                    actions.send_test_alert_for_selected = true;
-                }
-            });
+        }, |ui| {
+            if ui
+                .button("채널 토큰·웹훅 설정")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                open_center = true;
+            }
+            if gold_action_button(ui, &format!("{sel_sym} 리포트 즉시 발송"), false) {
+                send_now = true;
+            }
         });
+        if open_center {
+            actions.open_mcp_center = true;
+        }
+        if send_now {
+            actions.send_test_alert_for_selected = true;
+        }
 
         ui.add_space(6.0_f32);
 
@@ -645,15 +652,17 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                     status_pill(ui, "판단 불가 (커버리지 부족)", ACCENT_AMBER);
                 }
             });
-            ui.label(
-                RichText::new(format!(
+            fitted_label(
+                ui,
+                &format!(
                     "{:.0}점  (식별 거래소 기준 실질 {:.1}곳)",
                     selected.hhi.hhi_10000, selected.hhi.effective_markets
-                ))
-                .monospace()
-                .strong()
-                .size(18.5_f32)
-                .color(accent),
+                ),
+                18.5_f32,
+                11.0_f32,
+                true,
+                true,
+                accent,
             );
             hhi_gauge(ui, selected.hhi.hhi_10000);
             ui.label(
@@ -698,15 +707,17 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                     .strong()
                     .color(TEXT_SECONDARY),
             );
-            ui.label(
-                RichText::new(format!(
+            fitted_label(
+                ui,
+                &format!(
                     "{:.3}%  ({:.1} bps)",
                     selected.spread.max_min_spread_pct, selected.spread.spread_bps
-                ))
-                .monospace()
-                .strong()
-                .size(19.5_f32)
-                .color(sp_col),
+                ),
+                19.5_f32,
+                11.0_f32,
+                true,
+                true,
+                sp_col,
             );
             let (rule_rect, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0_f32), Sense::hover());
@@ -768,16 +779,18 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                     },
                 );
             });
-            ui.label(
-                RichText::new(format!(
+            fitted_label(
+                ui,
+                &format!(
                     "리스크 {:.1}/100  ·  중앙값 {}",
                     selected.risk_score,
                     format_price(p.median)
-                ))
-                .monospace()
-                .strong()
-                .size(18.0_f32)
-                .color(r_col),
+                ),
+                18.0_f32,
+                11.0_f32,
+                true,
+                true,
+                r_col,
             );
             ui.add(
                 ProgressBar::new((selected.risk_score / 100.0) as f32)
@@ -850,8 +863,12 @@ fn render_unified_comparison_card(
     card_frame().show(ui, |ui| {
         accent_bar(ui, ACCENT_GOLD_METALLIC);
 
-        ui.horizontal_wrapped(|ui| {
-            let usd_label = format!("{} USD 분포", selected.symbol);
+        let usd_label = format!("{} USD 분포", selected.symbol);
+        let mut view_changed = false;
+        let mut toggle_full_width = false;
+        let full_width_now = *full_width_chart;
+        let mode_now = *boxplot_mode;
+        leading_trailing_row(ui, "liquidity_compare_head", 300.0_f32, |ui| {
             if segmented_control(
                 ui,
                 boxplot_mode,
@@ -863,39 +880,43 @@ fn render_unified_comparison_card(
                     (BoxPlotViewMode::SelectedAssetUsdPrice, &usd_label),
                 ],
             ) {
-                actions.view_prefs_changed = true;
+                view_changed = true;
+            }
+        }, |ui| {
+            let fw_label = if full_width_now {
+                "2단 분할 보기"
+            } else {
+                "차트 전체폭 확대"
+            };
+            if ui
+                .small_button(fw_label)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                toggle_full_width = true;
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let fw_label = if *full_width_chart {
-                    "2단 분할 보기"
-                } else {
-                    "차트 전체폭 확대"
-                };
-                if ui
-                    .small_button(fw_label)
+            if mode_now == BoxPlotViewMode::AllAssetsDeviationBps
+                && ui
+                    .checkbox(
+                        &mut show_exchange_points,
+                        RichText::new("거래소 점 오버레이")
+                            .size(10.8_f32)
+                            .color(TEXT_SECONDARY),
+                    )
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    *full_width_chart = !*full_width_chart;
-                    actions.view_prefs_changed = true;
-                }
-
-                if *boxplot_mode == BoxPlotViewMode::AllAssetsDeviationBps
-                    && ui
-                        .checkbox(
-                            &mut show_exchange_points,
-                            RichText::new("거래소 점 오버레이")
-                                .size(10.8_f32)
-                                .color(TEXT_SECONDARY),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .changed()
-                {
-                    ui.data_mut(|d| d.insert_temp(overlay_id, show_exchange_points));
-                }
-            });
+                    .changed()
+            {
+                ui.data_mut(|d| d.insert_temp(overlay_id, show_exchange_points));
+            }
         });
+        if view_changed {
+            actions.view_prefs_changed = true;
+        }
+        if toggle_full_width {
+            *full_width_chart = !*full_width_chart;
+            actions.view_prefs_changed = true;
+        }
 
         // Multi-asset filter chips for all multi-asset comparison modes
         if *boxplot_mode != BoxPlotViewMode::SelectedAssetUsdPrice {
