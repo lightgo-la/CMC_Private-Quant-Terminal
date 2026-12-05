@@ -911,9 +911,13 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
             ui.set_min_height(KPI_CARD_MIN_HEIGHT);
             // Headline = spread without Tukey outlier venues (what risk and alerts use); the
             // full max-min range is often set by one thin wrapped-token pool.
-            let sp_col = if selected.spread.robust_spread_bps > 80.0 {
+            let headline_bps = selected
+                .spread
+                .cex_spread_bps
+                .unwrap_or(selected.spread.robust_spread_bps);
+            let sp_col = if headline_bps > 80.0 {
                 pal1.accent_crimson
-            } else if selected.spread.robust_spread_bps > 35.0 {
+            } else if headline_bps > 35.0 {
                 pal1.accent_amber
             } else {
                 pal1.accent_emerald
@@ -933,11 +937,16 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
             });
             fitted_label(
                 ui,
-                &format!(
-                    "{:.1} bps  (full range {:.1} bps)",
-                    selected.spread.robust_spread_bps,
-                    selected.spread.spread_bps
-                ),
+                &match selected.spread.cex_spread_bps {
+                        Some(cex) => format!(
+                            "CEX {:.1} bps  (all venues {:.1})",
+                            cex, selected.spread.robust_spread_bps
+                        ),
+                        None => format!(
+                            "{:.1} bps  (full range {:.1})",
+                            selected.spread.robust_spread_bps, selected.spread.spread_bps
+                        ),
+                },
                 18.0_f32,
                 10.8_f32,
                 true,

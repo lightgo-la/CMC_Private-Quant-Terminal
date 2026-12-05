@@ -144,6 +144,12 @@ pub struct SpreadMetrics {
     pub peg_target_usd: Option<f64>,
     #[serde(default)]
     pub peg_dev_bps: Option<f64>,
+    /// Max-min spread across identified centralized exchange books only (USD-converted), in bps;
+    /// `None` with fewer than two CEX venues. This is the execution-relevant cross-exchange
+    /// spread: DEX pools (often wrapped tokens such as WBTC paired with other wrappers) are
+    /// reported through `dex_vs_cex_bps` instead of widening it.
+    #[serde(default)]
+    pub cex_spread_bps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -535,6 +541,7 @@ pub fn analyze_asset_liquidity(
     } else {
         0.0
     };
+    let cex_spread_bps = cex_only_spread_bps(&rows);
     let spread_risk = (robust_spread_bps / 150.0).clamp(0.0, 1.0) * 100.0;
     let depth_risk = if market_count >= 8 {
         0.0
@@ -592,6 +599,7 @@ pub fn analyze_asset_liquidity(
             dex_vs_cex_bps,
             peg_target_usd,
             peg_dev_bps,
+            cex_spread_bps,
         },
         price_percentiles,
         deviation_bps_percentiles,
@@ -615,9 +623,71 @@ pub fn analyze_asset_liquidity(
     }
 }
 
+/// Max-min spread over identified CEX rows relative to their median price, in bps.
+fn cex_only_spread_bps(rows: &[MarketShareRow]) -> Option<f64> {
+    let mut px: Vec<f64> = rows
+        .iter()
+        .filter(|r| !r.aggregate && r.market_type == MarketType::Cex)
+        .map(|r| r.price_usd)
+        .filter(|p| p.is_finite() && *p > 0.0)
+        .collect();
+    if px.len() < 2 {
+        return None;
+    }
+    px.sort_by(|a, b| a.total_cmp(b));
+    let n = px.len();
+    let median = if n % 2 == 1 {
+        px[n / 2]
+    } else {
+        (px[n / 2 - 1] + px[n / 2]) / 2.0
+    };
+    Some((px[n - 1] - px[0]) / median * 10_000.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cex_spread_ignores_wrapped_token_dex_pools() {
+        // Live 2026-12-05 BTC shape: five CEX books within ~50 bps, many WBTC pools 15-250 bps low.
+        let cex = [("Binance", 41745.39), ("OKX", 41751.38), ("Bybit", 41750.18), ("Kraken", 41743.80), ("Bitfinex", 41939.0)];
+        let mut quotes: Vec<MarketQuote> = cex
+            .iter()
+            .map(|(ex, p)| MarketQuote {
+                exchange: (*ex).into(),
+                chain: "CEX".into(),
+                pair: "BTC/USD".into(),
+                market_type: MarketType::Cex,
+                price_usd: *p,
+                volume_24h_usd: 1e9,
+                aggregate: false,
+            })
+            .collect();
+        for (i, p) in [41668.76, 41448.12, 41479.85, 41393.86, 41077.64, 40678.77, 40857.97, 41140.72, 41449.80, 41386.12]
+            .iter()
+            .enumerate()
+        {
+            quotes.push(MarketQuote {
+                exchange: format!("uniswap-v3 ({i:04})"),
+                chain: "ethereum".into(),
+                pair: "WBTC/cbBTC".into(),
+                market_type: MarketType::Dex,
+                price_usd: *p,
+                volume_24h_usd: 1e6,
+                aggregate: false,
+            });
+        }
+        let rep = analyze_asset_liquidity("BTC".into(), "Bitcoin".into(), "Benchmark".into(), &quotes);
+        let cex_bps = rep.spread.cex_spread_bps.unwrap();
+        assert!((cex_bps - (41939.0 - 41743.80) / 41750.18 * 10_000.0).abs() < 1e-6, "{cex_bps}");
+        assert!(cex_bps < 50.0);
+        assert!(rep.spread.robust_spread_bps > 100.0, "all-venue spread still shows the DEX dispersion");
+        assert!(rep.spread.dex_vs_cex_bps.unwrap() < -50.0, "DEX discount reported separately");
+        // Fewer than two CEX books: no CEX spread.
+        let one = analyze_asset_liquidity("X".into(), "X".into(), "B".into(), &quotes[..1]);
+        assert_eq!(one.spread.cex_spread_bps, None);
+    }
 
     #[test]
     fn test_hhi_equal_shares() {

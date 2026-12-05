@@ -1541,8 +1541,11 @@ fn render_inspector_panel(
         }, |ui| {
             if let Some(liq) = matched_liq {
                 let btn_lbl = format!(
-                    "{} Spread {:.1}bps · HHI {:.0} ↗",
-                    liq.symbol, liq.spread.robust_spread_bps, liq.hhi.hhi_10000
+                    "{} {} {:.1}bps · HHI {:.0} ↗",
+                    liq.symbol,
+                    if liq.spread.cex_spread_bps.is_some() { "CEX spread" } else { "Spread" },
+                    liq.spread.cex_spread_bps.unwrap_or(liq.spread.robust_spread_bps),
+                    liq.hhi.hhi_10000
                 );
                 if gold_action_button(ui, &btn_lbl, false) {
                     jump_liq_sym = Some(liq.symbol.clone());

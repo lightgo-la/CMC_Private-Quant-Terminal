@@ -19,7 +19,7 @@ Hover a card title in the app (Tab 01 Z-score cards, Tab 02 HHI / spread / risk 
 
 - **Z-score (σ)**: how unusual the latest move is compared with the asset's own recent moves. ±2.5σ (default threshold) is rare; 0σ is typical. Separate scores for price returns and for changes in 24h volume.
 - **Welford / Roll(20t) / MAD**: three baselines for the same Z-score: long-run (about one day), the last 20 samples, and a median-based version that ignores spikes. When they agree, the signal is robust.
-- **Spread (bps)**: how far apart the same asset trades across venues, after dropping outlier venues (1 bp = 0.01 %). "Full range" includes the outliers.
+- **Spread (bps)**: how far apart the same asset trades (1 bp = 0.01 %). The headline is the **CEX spread** between the five exchange books (what you would face when executing); "all venues" adds the DEX pools after dropping outliers. DEX pools often hold wrapped tokens (WBTC paired with other BTC wrappers) and can sit far off the CEX price, so their gap is shown separately as DEX premium/discount.
 - **HHI**: how concentrated trading is across the venues the app can identify (0 = spread out, 10,000 = one venue). Marked "reference only" when identified venues cover less than half of CMC's total volume.
 - **Risk score (0-100)**: combines spread, concentration and outlier venues; "Low / Watch / High" labels are thresholds on it, not advice.
 
