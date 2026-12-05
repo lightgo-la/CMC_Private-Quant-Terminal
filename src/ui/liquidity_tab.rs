@@ -442,7 +442,7 @@ fn render_liquidity_alert_drawer(
 
         ui.horizontal_wrapped(|ui| {
             if ui
-                .checkbox(&mut rule.check_spread, "스프레드 ≥")
+                .checkbox(&mut rule.check_spread, "스프레드(이상치 제외) ≥")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .changed()
             {
@@ -727,6 +727,14 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                 ))
                 .size(10.5_f32)
                 .color(TEXT_MUTED),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "이상치 제외 스프레드 {:.1} bps (리스크 점수·스프레드 알림 기준)",
+                    selected.spread.robust_spread_bps
+                ))
+                .size(10.5_f32)
+                .color(TEXT_SECONDARY),
             );
         });
 

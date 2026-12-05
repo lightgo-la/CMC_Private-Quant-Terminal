@@ -402,10 +402,12 @@ impl LiquidityAlertRule {
 
         if self.check_spread {
             active_checks += 1;
-            if rep.spread.spread_bps >= self.min_spread_bps {
+            // Outlier venues have their own condition; the spread condition uses the
+            // outlier-free spread so a single stale pool cannot trigger it.
+            if rep.spread.robust_spread_bps >= self.min_spread_bps {
                 matched_reasons.push(format!(
-                    "스프레드 {:.1} bps (기준 ≥ {:.1} bps)",
-                    rep.spread.spread_bps, self.min_spread_bps
+                    "이상치 제외 스프레드 {:.1} bps (기준 ≥ {:.1} bps, 최대 {:.1} bps)",
+                    rep.spread.robust_spread_bps, self.min_spread_bps, rep.spread.spread_bps
                 ));
             }
         }

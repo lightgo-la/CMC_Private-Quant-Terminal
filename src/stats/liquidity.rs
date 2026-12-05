@@ -122,6 +122,10 @@ pub struct SpreadMetrics {
     pub median_spread_pct: f64,
     pub spread_bps: f64,
     pub iqr_spread_pct: f64,
+    /// Max-min spread after removing Tukey (1.5·IQR) price outliers, in bps. One stale or
+    /// exotic-quote pool cannot dominate it; outlier venues are reported separately.
+    #[serde(default)]
+    pub robust_spread_bps: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +286,7 @@ pub fn analyze_asset_liquidity(
                 median_spread_pct: 0.0,
                 spread_bps: 0.0,
                 iqr_spread_pct: 0.0,
+                robust_spread_bps: 0.0,
             },
             price_percentiles: empty_p.clone(),
             deviation_bps_percentiles: empty_p,
@@ -300,8 +305,8 @@ pub fn analyze_asset_liquidity(
     } else {
         identified.clone()
     };
-    let identified_volume: f64 = identified.iter().map(|q| q.volume_24h_usd).sum();
-    let coverage_pct = (identified_volume / total_volume * 100.0).clamp(0.0, 100.0);
+    let identified_volume: f64 = identified.iter().map(|q| q.volume_24h_usd).sum::<f64>() + 0.0;
+    let coverage_pct = (identified_volume / total_volume * 100.0).clamp(0.0, 100.0) + 0.0;
 
     let prices: Vec<f64> = price_basis.iter().map(|q| q.price_usd).collect();
     let price_percentiles = compute_percentiles(&prices);
@@ -340,7 +345,7 @@ pub fn analyze_asset_liquidity(
 
     rows.sort_by(|a, b| b.volume_24h_usd.total_cmp(&a.volume_24h_usd));
 
-    let hhi_10000: f64 = rows.iter().map(|r| r.hhi_contrib_10000).sum();
+    let hhi_10000: f64 = rows.iter().map(|r| r.hhi_contrib_10000).sum::<f64>() + 0.0;
     let hhi_unit = hhi_10000 / 10_000.0;
     let effective_markets = if hhi_unit > 1e-12 { 1.0 / hhi_unit } else { 0.0 };
     let mut venue_rows = rows.iter().filter(|r| !r.aggregate);
@@ -390,7 +395,13 @@ pub fn analyze_asset_liquidity(
     } else {
         50.0
     };
-    let spread_risk = (spread_bps / 150.0).clamp(0.0, 1.0) * 100.0;
+    let robust_spread_bps = if median_price > 0.0 {
+        ((price_percentiles.whisker_high - price_percentiles.whisker_low) / median_price * 10_000.0)
+            .max(0.0)
+    } else {
+        0.0
+    };
+    let spread_risk = (robust_spread_bps / 150.0).clamp(0.0, 1.0) * 100.0;
     let depth_risk = if market_count >= 8 {
         0.0
     } else {
@@ -432,6 +443,7 @@ pub fn analyze_asset_liquidity(
             median_spread_pct,
             spread_bps,
             iqr_spread_pct,
+            robust_spread_bps,
         },
         price_percentiles,
         deviation_bps_percentiles,
@@ -557,6 +569,23 @@ mod tests {
         assert!(!rep.hhi.is_reliable());
         assert!((rep.spread.vwap - 2650.0).abs() < 1e-9, "reference price still shown");
         assert_eq!(rep.spread.spread_bps, 0.0);
+        assert!(rep.hhi.hhi_10000.is_sign_positive(), "no -0 shown in the UI");
+        assert!(rep.hhi.coverage_pct.is_sign_positive());
+    }
+
+    #[test]
+    fn test_robust_spread_ignores_a_single_far_venue() {
+        // Live 2026-12-05 shape: tight CEX cluster plus one venue ~90 bps away.
+        let mut quotes: Vec<MarketQuote> = [1403.17, 1402.82, 1402.83, 1403.79, 1402.5, 1403.0]
+            .iter()
+            .enumerate()
+            .map(|(i, p)| venue(&format!("v{i}"), *p, 1e8, false))
+            .collect();
+        quotes.push(venue("far", 1415.70, 1e7, false));
+        let rep = analyze_asset_liquidity("ETH".into(), "Ethereum".into(), "Bench".into(), &quotes);
+        assert!(rep.spread.spread_bps > 80.0, "raw max-min keeps the extreme: {}", rep.spread.spread_bps);
+        assert!(rep.spread.robust_spread_bps < 15.0, "robust={}", rep.spread.robust_spread_bps);
+        assert_eq!(rep.price_percentiles.outliers.len(), 1);
     }
 
     #[test]

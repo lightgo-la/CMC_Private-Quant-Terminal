@@ -674,17 +674,35 @@ async fn qa_04_live_cmc_api_5_scenarios() {
     for s in snapshots {
         let rep = analyze_asset_liquidity(s.symbol, s.name, s.category, &s.quotes);
         assert!(rep.total_volume_24h > 0.0);
-        assert!(rep.hhi.hhi_10000 > 0.0 && rep.hhi.hhi_10000 <= 10_000.0 + 1e-4);
+        if rep.market_count == 0 {
+            // Only CMC residual/aggregate volume: concentration is not measurable.
+            assert_eq!(rep.hhi.hhi_10000, 0.0);
+            assert_eq!(rep.hhi.coverage_pct, 0.0);
+        } else {
+            assert!(rep.hhi.hhi_10000 > 0.0 && rep.hhi.hhi_10000 <= 10_000.0 + 1e-4);
+            assert!(rep.hhi.coverage_pct > 0.0 && rep.hhi.coverage_pct <= 100.0 + 1e-9);
+        }
         assert!(rep.spread.spread_bps >= 0.0 && rep.spread.spread_bps.is_finite());
         println!(
-            "    -> LIVE {} ({} venues): Vol={}, HHI={:.0}, Spread={:.1}bps, Risk={:.1}",
+            "    -> LIVE {} ({} venues + {} residual): Vol={}, HHI={:.0} (coverage {:.0}%), Spread={:.1}bps, Risk={:.1}",
             rep.symbol,
             rep.market_count,
+            rep.market_rows.iter().filter(|r| r.aggregate).count(),
             format_usd_compact(rep.total_volume_24h),
             rep.hhi.hhi_10000,
+            rep.hhi.coverage_pct,
             rep.spread.spread_bps,
             rep.risk_score
         );
+        for row in rep.market_rows.iter().filter(|r| !r.aggregate) {
+            println!(
+                "         {:<22} {:<16} {:>14} {:>+8.1} bps",
+                row.exchange,
+                row.pair,
+                format_price(row.price_usd),
+                row.vwap_dev_bps
+            );
+        }
         reports.push(rep);
     }
     println!(
