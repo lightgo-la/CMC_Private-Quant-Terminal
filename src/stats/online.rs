@@ -27,6 +27,22 @@ pub const MIN_GAP_SECS: f64 = 180.0;
 /// Bump when the meaning of persisted tracker statistics changes (see `migrate_after_load`).
 pub const TRACKER_STATS_VERSION: u32 = 2;
 
+/// Lower bound on the volume-channel standard deviation (interval-normalized change of
+/// ln(24h volume), per 60 s). Coins whose 24h volume barely moves between polls (LEO, some
+/// stablecoins) otherwise get a near-zero baseline and a routine 0.1 % change scores 30-100 sigma.
+pub const MIN_VOLUME_CHANGE_SIGMA: f64 = 0.001;
+
+/// Lower bound on the return-channel standard deviation, in bps per 60 s (same reason: pegged or
+/// thinly updated assets would turn a 1-2 bps tick into an extreme Z-score).
+pub const MIN_RETURN_SIGMA_BPS: f64 = 2.0;
+
+/// Standard deviation used for a Z-score: the sample value raised to `floor`; `None` when even
+/// that is zero (no floor configured and a flat baseline).
+fn effective_sigma(sd: f64, floor: f64) -> Option<f64> {
+    let s = if floor.is_finite() { sd.max(floor) } else { sd };
+    (s > 1e-12).then_some(s)
+}
+
 /// Single-pass O(1) online mean and sample variance accumulator (Welford's method).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WelfordStats {
@@ -42,6 +58,9 @@ pub struct WelfordStats {
     clip_streak: i32,
     #[serde(default)]
     recent_raw: VecDeque<f64>,
+    /// Minimum standard deviation used when scoring (0 = none). See `MIN_*_SIGMA`.
+    #[serde(default)]
+    min_sigma: f64,
 }
 
 impl Default for WelfordStats {
@@ -61,7 +80,17 @@ impl WelfordStats {
             memory_cap: 0,
             clip_streak: 0,
             recent_raw: VecDeque::new(),
+            min_sigma: 0.0,
         }
+    }
+
+    /// Sets the minimum standard deviation used for Z-scores (the stored variance is unchanged).
+    pub fn set_min_sigma(&mut self, floor: f64) {
+        self.min_sigma = if floor.is_finite() { floor.max(0.0) } else { 0.0 };
+    }
+
+    pub fn min_sigma(&self) -> f64 {
+        self.min_sigma
     }
 
     pub fn with_memory_cap(cap: u64) -> Self {
@@ -119,11 +148,9 @@ impl WelfordStats {
             return 0.0;
         }
         let z = if self.count >= warmup_min_samples {
-            let sd = self.std_dev();
-            if sd > 1e-12 {
-                (value - self.mean) / sd
-            } else {
-                0.0
+            match effective_sigma(self.std_dev(), self.min_sigma) {
+                Some(sd) => (value - self.mean) / sd,
+                None => 0.0,
             }
         } else {
             0.0
@@ -149,8 +176,8 @@ impl WelfordStats {
             return 0.0;
         }
         push_recent(&mut self.recent_raw, value);
-        let sd = self.std_dev();
-        if self.count >= warmup_min_samples && sd > 1e-12 {
+        let sigma = effective_sigma(self.std_dev(), self.min_sigma);
+        if let (true, Some(sd)) = (self.count >= warmup_min_samples, sigma) {
             let prior_mean = self.mean;
             let raw_z = (value - prior_mean) / sd;
             let max_dev = clip_sigma.max(1.5) * sd;
@@ -162,7 +189,9 @@ impl WelfordStats {
                     *dst = src;
                 }
                 let cap = self.memory_cap;
+                let floor = self.min_sigma;
                 *self = Self::with_memory_cap(cap);
+                self.min_sigma = floor;
                 for &v in &reseed[..n] {
                     self.update(v);
                 }
@@ -212,7 +241,9 @@ impl WelfordStats {
     }
 
     pub fn reset(&mut self) {
+        let floor = self.min_sigma;
         *self = Self::with_memory_cap(self.memory_cap);
+        self.min_sigma = floor;
     }
 }
 
@@ -248,6 +279,9 @@ pub struct RollingStats {
     clip_streak: i32,
     #[serde(default)]
     recent_raw: VecDeque<f64>,
+    /// Minimum standard deviation used when scoring (0 = none). See `MIN_*_SIGMA`.
+    #[serde(default)]
+    min_sigma: f64,
 }
 
 impl RollingStats {
@@ -260,7 +294,17 @@ impl RollingStats {
             last_std: 0.0,
             clip_streak: 0,
             recent_raw: VecDeque::new(),
+            min_sigma: 0.0,
         }
+    }
+
+    /// Sets the minimum standard deviation used for Z-scores (window statistics are unchanged).
+    pub fn set_min_sigma(&mut self, floor: f64) {
+        self.min_sigma = if floor.is_finite() { floor.max(0.0) } else { 0.0 };
+    }
+
+    pub fn min_sigma(&self) -> f64 {
+        self.min_sigma
     }
 
     pub fn window_size(&self) -> usize {
@@ -295,10 +339,10 @@ impl RollingStats {
         if !value.is_finite() {
             return 0.0;
         }
-        let z = if self.buffer.len() >= warmup_min_samples && self.last_std > 1e-12 {
-            (value - self.last_mean) / self.last_std
-        } else {
-            0.0
+        let sigma = effective_sigma(self.last_std, self.min_sigma);
+        let z = match sigma {
+            Some(sd) if self.buffer.len() >= warmup_min_samples => (value - self.last_mean) / sd,
+            _ => 0.0,
         };
 
         self.buffer.push_back(value);
@@ -321,9 +365,10 @@ impl RollingStats {
             return 0.0;
         }
         push_recent(&mut self.recent_raw, value);
-        if self.buffer.len() >= warmup_min_samples && self.last_std > 1e-12 {
-            let raw_z = (value - self.last_mean) / self.last_std;
-            let max_dev = clip_sigma.max(1.5) * self.last_std;
+        let sigma = effective_sigma(self.last_std, self.min_sigma);
+        if let (true, Some(sd)) = (self.buffer.len() >= warmup_min_samples, sigma) {
+            let raw_z = (value - self.last_mean) / sd;
+            let max_dev = clip_sigma.max(1.5) * sd;
             self.clip_streak =
                 next_clip_streak(self.clip_streak, value - self.last_mean, max_dev);
             if self.clip_streak.unsigned_abs() as usize >= REGIME_SHIFT_STREAK {
@@ -369,10 +414,9 @@ impl RollingStats {
             let aad = abs_devs.iter().sum::<f64>() / abs_devs.len() as f64;
             robust_sigma = 1.253314 * aad;
         }
-        if robust_sigma > 1e-12 {
-            (value - med) / robust_sigma
-        } else {
-            0.0
+        match effective_sigma(robust_sigma, self.min_sigma) {
+            Some(s) => (value - med) / s,
+            None => 0.0,
         }
     }
 
@@ -756,6 +800,16 @@ impl AssetAnomalyTracker {
         self.log_vol_welford.set_memory_cap(LONG_MEMORY_SAMPLES);
         self.price_welford.set_memory_cap(LONG_MEMORY_SAMPLES);
         self.return_welford.set_memory_cap(LONG_MEMORY_SAMPLES);
+        self.apply_sigma_floors();
+    }
+
+    /// Minimum-sigma floors for the two Z channels (also applied to restored snapshots that
+    /// predate the floor and to rolling windows rebuilt by `set_rolling_window`).
+    fn apply_sigma_floors(&mut self) {
+        self.log_vol_welford.set_min_sigma(MIN_VOLUME_CHANGE_SIGMA);
+        self.log_vol_rolling.set_min_sigma(MIN_VOLUME_CHANGE_SIGMA);
+        self.return_welford.set_min_sigma(MIN_RETURN_SIGMA_BPS);
+        self.return_rolling.set_min_sigma(MIN_RETURN_SIGMA_BPS);
     }
 
     /// Upgrades a tracker restored from an older snapshot. Version < 2 stored the *level* of
@@ -795,8 +849,10 @@ impl AssetAnomalyTracker {
         let clamped = window.max(3);
         let mut vol_usd_r = RollingStats::new(clamped);
         let mut log_vol_r = RollingStats::new(clamped);
+        log_vol_r.set_min_sigma(MIN_VOLUME_CHANGE_SIGMA);
         let mut price_usd_r = RollingStats::new(clamped);
         let mut ret_r = RollingStats::new(clamped);
+        ret_r.set_min_sigma(MIN_RETURN_SIGMA_BPS);
         let warmup = WARMUP_MIN_SAMPLES as usize;
         let ret_warmup = RETURN_WARMUP_MIN_SAMPLES as usize;
         let mut prev_p: Option<f64> = None;
@@ -1510,6 +1566,77 @@ mod tests {
         assert_eq!(old.log_vol_welford.memory_cap(), LONG_MEMORY_SAMPLES);
         assert!(old.prev_price.is_none());
         assert_eq!(old.volume_welford.count(), 12, "USD-level chart bands are kept");
+    }
+
+    /// LEO-like coin: its 24h volume drifts by ~0.003 % per minute, so the sample std of the
+    /// volume channel is ~1e-5. Before the floor, a routine 0.1 % move scored ~100 sigma.
+    #[test]
+    fn test_quiet_volume_baseline_does_not_turn_routine_change_into_extreme_z() {
+        let mut tr = AssetAnomalyTracker::new("LEO".into(), "UNUS SED LEO".into(), "CMC Spot".into(), 20);
+        let mut vol = 1_222_000.0;
+        for i in 0..30 {
+            vol *= if i % 2 == 0 { 1.000_03 } else { 0.999_98 };
+            tr.ingest(i, minute_ts(i), 8.63, vol, 2.5);
+        }
+        let pt = tr.ingest(30, minute_ts(30), 8.63, vol * 1.001, 2.5);
+        assert!(pt.welford_vol_z.abs() < 2.0, "welford vol z {}", pt.welford_vol_z);
+        assert!(pt.rolling_vol_z.abs() < 2.0, "rolling vol z {}", pt.rolling_vol_z);
+        assert!(pt.robust_vol_z.abs() < 2.0, "robust vol z {}", pt.robust_vol_z);
+        // A genuine burst (24h volume +2 % within a minute) still stands out.
+        let burst = tr.ingest(31, minute_ts(31), 8.63, vol * 1.001 * 1.02, 2.5);
+        assert!(burst.max_abs_z >= 10.0, "burst z {}", burst.max_abs_z);
+    }
+
+    #[test]
+    fn test_pegged_price_one_bp_tick_is_not_an_anomaly() {
+        let mut tr = AssetAnomalyTracker::new("USDT".into(), "Tether".into(), "CMC Spot".into(), 20);
+        // The peg jitters by ~0.1 bp per minute, so the sample std is ~0.1 bp.
+        for i in 0..30 {
+            let p = if i % 2 == 0 { 1.0 } else { 1.000_01 };
+            tr.ingest(i, minute_ts(i), p, 90e9, 2.5);
+        }
+        let pt = tr.ingest(30, minute_ts(30), 1.000_11, 90e9, 2.5);
+        assert!(pt.max_abs_z < 2.5, "1 bp move on a jittering peg scored {}", pt.max_abs_z);
+        let depeg = tr.ingest(31, minute_ts(31), 0.997, 90e9, 2.5);
+        assert!(depeg.max_abs_z >= 10.0, "30 bp depeg z {}", depeg.max_abs_z);
+    }
+
+    #[test]
+    fn test_sigma_floors_survive_snapshot_reload_reset_and_window_change() {
+        let mut tr = AssetAnomalyTracker::new("BTC".into(), "Bitcoin".into(), "CMC Spot".into(), 10);
+        for i in 0..8 {
+            tr.ingest(i, minute_ts(i), 40_000.0 + i as f64, 100e9, 2.5);
+        }
+        // Snapshots written before the floor existed have no `min_sigma` field.
+        let mut v: serde_json::Value = serde_json::to_value(&tr).unwrap();
+        for k in ["log_vol_welford", "log_vol_rolling", "return_welford", "return_rolling"] {
+            v[k].as_object_mut().unwrap().remove("min_sigma");
+        }
+        let mut old: AssetAnomalyTracker = serde_json::from_value(v).unwrap();
+        assert_eq!(old.log_vol_welford.min_sigma(), 0.0);
+        old.migrate_after_load();
+        assert_eq!(old.log_vol_welford.min_sigma(), MIN_VOLUME_CHANGE_SIGMA);
+        assert_eq!(old.log_vol_rolling.min_sigma(), MIN_VOLUME_CHANGE_SIGMA);
+        assert_eq!(old.return_welford.min_sigma(), MIN_RETURN_SIGMA_BPS);
+        assert_eq!(old.return_rolling.min_sigma(), MIN_RETURN_SIGMA_BPS);
+        old.set_rolling_window(15);
+        assert_eq!(old.log_vol_rolling.min_sigma(), MIN_VOLUME_CHANGE_SIGMA);
+        assert_eq!(old.return_rolling.min_sigma(), MIN_RETURN_SIGMA_BPS);
+        old.log_vol_welford.reset();
+        assert_eq!(old.log_vol_welford.min_sigma(), MIN_VOLUME_CHANGE_SIGMA);
+    }
+
+    #[test]
+    fn test_welford_regime_reseed_keeps_sigma_floor() {
+        let mut w = WelfordStats::new();
+        w.set_min_sigma(0.5);
+        for _ in 0..10 {
+            w.update_winsorized_and_zscore(0.0, 5, WINSORIZE_CLIP_SIGMA);
+        }
+        for _ in 0..REGIME_SHIFT_STREAK {
+            w.update_winsorized_and_zscore(100.0, 5, WINSORIZE_CLIP_SIGMA);
+        }
+        assert_eq!(w.min_sigma(), 0.5);
     }
 
     #[test]
