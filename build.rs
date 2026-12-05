@@ -87,7 +87,7 @@ fn build_ico(sizes: &[u32]) -> Vec<u8> {
 fn encode_bgra_dib(side: u32, rgba: &[u8]) -> Vec<u8> {
     let n = side as usize;
     let xor_bytes = n * n * 4;
-    let and_row_bytes = (n + 31) / 32 * 4;
+    let and_row_bytes = n.div_ceil(32) * 4;
     let and_bytes = and_row_bytes * n;
     let mut dib = Vec::with_capacity(40 + xor_bytes + and_bytes);
 

@@ -40,6 +40,10 @@ use std::sync::{mpsc, Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
+/// Always visible in the sidebar footer (full text on hover and in README).
+pub const DISCLAIMER_SHORT: &str = "Information only, not investment advice · Not affiliated with CoinMarketCap";
+pub const DISCLAIMER_FULL: &str = "This tool shows market data for information only. It is not investment, legal or tax advice and does not recommend buying or selling any asset. Data comes from CoinMarketCap and exchange APIs and may be delayed, incomplete or wrong. Not affiliated with, endorsed by or sponsored by CoinMarketCap or any exchange. Messenger alerts are sent through Telegram, Discord or WhatsApp providers outside your computer.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum ActiveTab {
     AnomalyDetection,
@@ -1481,6 +1485,13 @@ impl CmcQuantApp {
                 });
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.label(
+                        RichText::new(DISCLAIMER_SHORT)
+                            .size(9.5_f32)
+                            .color(pal.text_muted),
+                    )
+                    .on_hover_text(DISCLAIMER_FULL);
+                    ui.add_space(3.0_f32);
                     ui.label(
                         RichText::new("Keys: 1/2/3 · Space · R · T · ↑↓")
                             .monospace()

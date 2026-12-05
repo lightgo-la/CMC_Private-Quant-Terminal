@@ -1,6 +1,25 @@
 # CMC Private Quant Terminal
 
-An institutional-grade **100% Live CoinMarketCap (zero simulation)** multi-comparison quantitative surveillance and multichannel alert terminal built with Rust, `eframe`/`egui`, `egui_extras`, and `egui_plot`, featuring **Ice-Azure Light** and **Deep Sapphire Dark** themes.
+A Windows desktop app (Rust, `eframe`/`egui`, `egui_plot`) that watches live CoinMarketCap spot and DEX data for unusual price and volume moves, compares tokenized-gold and other RWA prices across exchanges and DEX pools, and sends the alerts you define to Telegram, Discord or WhatsApp. Every number on screen comes from a live API call; there is no simulated data.
+
+**Who it is for:** someone holding or trading a handful of coins and tokenized assets (PAXG, XAUT, ONDO, BTC, ETH, ...) who wants to be told when something moves abnormally or when one venue's price drifts away from the rest, without watching charts all day and without running out of API credits mid-month.
+
+![Tab 01: live anomaly watchlist and synchronized charts](docs/screenshots/01_anomaly.png)
+![Tab 02: cross-venue spread, concentration and box plot](docs/screenshots/02_liquidity.png)
+
+## Quick start
+1. Get a CoinMarketCap API key (hackathon participants get the Startup tier; the Basic free plan also works, with slower polling).
+2. Windows 10/11: download the release `.exe`, or build it with a recent stable Rust toolchain (`cargo build --release`; tested with 1.98).
+3. Start the app, open **03 Alerts · MCP Hub**, paste the key and press **Apply**. It is stored in Windows Credential Manager, not in a file. (Alternatively put `CMC_API_KEY=...` in a `.env` next to the exe; see `.env.example`.)
+4. Data appears within one poll. The interval stretches automatically to fit your monthly credit budget (shown in the sidebar).
+5. Optional: add a Telegram bot token / Discord webhook / WhatsApp settings in Tab 03 and press **Test**, then add rules with the preset buttons (`+ 1h ±5%`, `+ Price Cross`, ...).
+
+## How to read the screen
+- **Z-score (σ)**: how unusual the latest move is compared with the asset's own recent moves. ±2.5σ (default threshold) is rare; 0σ is typical. Separate scores for price returns and for changes in 24h volume.
+- **Welford / Roll(20t) / MAD**: three baselines for the same Z-score: long-run (about one day), the last 20 samples, and a median-based version that ignores spikes. When they agree, the signal is robust.
+- **Spread (bps)**: how far apart the same asset trades across venues, after dropping outlier venues (1 bp = 0.01 %). "Full range" includes the outliers.
+- **HHI**: how concentrated trading is across the venues the app can identify (0 = spread out, 10,000 = one venue). Marked "reference only" when identified venues cover less than half of CMC's total volume.
+- **Risk score (0-100)**: combines spread, concentration and outlier venues; "Low / Watch / High" labels are thresholds on it, not advice.
 
 > **Build with CMC: API Hackathon (Round 2) — Track: Markets and Trading Tools**
 > A desktop screener and alert bot: it watches spot and DEX prices for return/volume anomalies, compares tokenized-gold and other RWA quotes across CEX and DEX venues, and pushes user-defined alerts to Telegram, Discord and WhatsApp, while pacing its own polling so a monthly CMC credit quota lasts until reset.
@@ -115,3 +134,14 @@ cargo test
 # Live CMC integration test (requires CMC_API_KEY, uses ~9 credits)
 cargo test --test qc_qa_suite -- --ignored qa_04
 ```
+
+## Data, privacy and messengers
+- The app talks to `pro-api.coinmarketcap.com`, the public ticker APIs of Binance, Bybit, OKX, Kraken and Bitfinex, and only the messenger services you configure (Telegram, Discord, Meta WhatsApp Cloud API or CallMeBot). It sends no analytics or telemetry.
+- Alert texts, chat IDs, webhook URLs and phone numbers you enter are sent to those messenger providers, which may process them outside your country. CallMeBot receives the phone number and its API key in the request URL.
+- The local MCP bridge listens on `127.0.0.1:8787` only. Do not expose it to other machines: it would redistribute CoinMarketCap data, which the CMC API terms restrict.
+
+## Disclaimer
+This software shows market data for information only. It is not investment, legal or tax advice and does not recommend buying or selling any asset. Data comes from CoinMarketCap and exchange APIs and may be delayed, incomplete or wrong; anomaly scores, spreads and risk labels are statistical indicators, not predictions. "CMC" and "CoinMarketCap" are trademarks of their owner; this project is an independent hackathon entry and is not affiliated with, endorsed by or sponsored by CoinMarketCap or any exchange. Exchange names are used only to label their public price data.
+
+## License
+MIT, see [LICENSE](LICENSE). The release executable includes third-party crates and the egui default fonts; their licenses are listed in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) (regenerate with `python tools/gen_third_party_licenses.py`). Ship that file next to the `.exe`.

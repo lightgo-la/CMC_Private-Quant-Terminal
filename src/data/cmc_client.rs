@@ -1124,7 +1124,7 @@ fn extract_char_tail(s: &str, tail_chars: usize) -> String {
     let Some((start_byte, _)) = rev.nth(tail_chars - 1) else {
         return s.to_string();
     };
-    if rev.nth(0).is_some() && start_byte > 0 {
+    if rev.next().is_some() && start_byte > 0 {
         let prev_count_gt_one = s[..start_byte].chars().nth(1).is_some();
         if prev_count_gt_one {
             return s[start_byte..].to_string();
