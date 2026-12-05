@@ -516,21 +516,7 @@ impl CmcApiClient {
             let cex_for_asset: Vec<MarketQuote> = direct_cex
                 .iter()
                 .filter(|c| c.canonical_symbol == canon)
-                .map(|c| {
-                    let fx = match c.quote_ccy {
-                        QuoteCcy::Usd => 1.0,
-                        QuoteCcy::Usdt => usdt_usd,
-                    };
-                    MarketQuote {
-                        exchange: c.exchange.clone(),
-                        chain: "CEX".into(),
-                        pair: c.pair.clone(),
-                        market_type: MarketType::Cex,
-                        price_usd: c.price_quote * fx,
-                        volume_24h_usd: c.volume_24h_quote * fx,
-                        aggregate: false,
-                    }
-                })
+                .map(|c| direct_quote_in_usd(c, usdt_usd))
                 .collect();
 
             let mut seen_pool_keys: HashSet<String> = HashSet::new();
@@ -600,6 +586,23 @@ pub enum UsdtRateSource {
     CmcReference,
     DirectVenues,
     AssumedPar,
+}
+
+/// Converts a direct CEX quote into a USD `MarketQuote` (USDT books scaled by `usdt_usd`).
+fn direct_quote_in_usd(c: &DirectCexQuote, usdt_usd: f64) -> MarketQuote {
+    let fx = match c.quote_ccy {
+        QuoteCcy::Usd => 1.0,
+        QuoteCcy::Usdt => usdt_usd,
+    };
+    MarketQuote {
+        exchange: c.exchange.clone(),
+        chain: "CEX".into(),
+        pair: c.pair.clone(),
+        market_type: MarketType::Cex,
+        price_usd: c.price_quote * fx,
+        volume_24h_usd: c.volume_24h_quote * fx,
+        aggregate: false,
+    }
 }
 
 /// USDT->USD rate used to convert USDT-quoted CEX books (Binance/Bybit/OKX) into true USD,
@@ -1173,6 +1176,20 @@ mod tests {
         assert_eq!(src, UsdtRateSource::DirectVenues);
         assert!((r - 0.9992).abs() < 1e-12, "median of plausible USD venues: {r}");
         assert_eq!(resolve_usdt_usd_rate(None, &[]), (1.0, UsdtRateSource::AssumedPar));
+    }
+
+    #[test]
+    fn test_usdt_books_are_converted_to_usd_before_spread_math() {
+        // USDT at a 30 bps discount: a USDT book at 2650 is really $2642.05 — without
+        // conversion it would show as a fake ~30 bps premium over a USD venue at 2642.05.
+        let binance = direct("PAXG", "Binance", QuoteCcy::Usdt, 2650.0);
+        let kraken = direct("PAXG", "Kraken", QuoteCcy::Usd, 2642.05);
+        let b = direct_quote_in_usd(&binance, 0.997);
+        let k = direct_quote_in_usd(&kraken, 0.997);
+        assert!((b.price_usd - 2642.05).abs() < 1e-9, "{}", b.price_usd);
+        assert!((b.volume_24h_usd - 997_000.0).abs() < 1e-6);
+        assert_eq!(k.price_usd, 2642.05, "USD books are untouched");
+        assert!(!b.aggregate);
     }
 
     #[test]

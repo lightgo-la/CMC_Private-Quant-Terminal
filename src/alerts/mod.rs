@@ -1496,6 +1496,47 @@ mod tests {
     }
 
     #[test]
+    fn test_hhi_condition_needs_enough_identified_coverage() {
+        // One identified venue with 40% of volume + a 60% residual bucket: HHI lower bound 1600.
+        let quotes = vec![
+            MarketQuote {
+                exchange: "OnlyVenue".into(),
+                chain: "CEX".into(),
+                pair: "X/USD".into(),
+                market_type: MarketType::Cex,
+                price_usd: 10.0,
+                volume_24h_usd: 4e6,
+                aggregate: false,
+            },
+            MarketQuote {
+                exchange: "Other Global CEXs".into(),
+                chain: "CEX".into(),
+                pair: "X/USD (CEX Residual)".into(),
+                market_type: MarketType::Cex,
+                price_usd: 10.0,
+                volume_24h_usd: 6e6,
+                aggregate: true,
+            },
+        ];
+        let rep = analyze_asset_liquidity("X".into(), "X".into(), "RWA".into(), &quotes);
+        assert!((rep.hhi.hhi_10000 - 1600.0).abs() < 1e-6);
+        let rule = LiquidityAlertRule {
+            enabled: true,
+            join_mode: ConditionJoinMode::Any,
+            check_spread: false,
+            check_hhi: true,
+            min_hhi: 1500.0,
+            check_outliers: false,
+            check_risk_score: false,
+            ..Default::default()
+        };
+        assert!(
+            rule.evaluate(&rep).is_none(),
+            "40% coverage: HHI is not trustworthy enough to alert"
+        );
+    }
+
+    #[test]
     fn test_cooldown_registry_blocks_duplicates() {
         let mut reg = AlertCooldownRegistry::default();
         assert!(reg.try_acquire("anom:BTC", 60));
