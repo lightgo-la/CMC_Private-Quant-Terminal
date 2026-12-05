@@ -105,3 +105,6 @@ mod tests {
         assert_eq!(format_timestamp_hms("2026-12-05T05:54:48+09:00"), "20:54:48");
     }
 }
+
+#[cfg(test)]
+mod layout_tests;

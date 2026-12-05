@@ -1755,7 +1755,11 @@ impl eframe::App for CmcQuantApp {
                 }
                 ActiveTab::LiquidityBoxPlot => {
                     let prev_bp = self.boxplot_mode;
-                    let actions = render_liquidity_tab(
+                    // Short windows scroll instead of squeezing charts/table below their minimums.
+                    let actions = egui::ScrollArea::vertical()
+                        .id_salt("liquidity_tab_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| render_liquidity_tab(
                         ui,
                         LiquidityViewContext {
                             has_api_key: has_key,
@@ -1770,7 +1774,8 @@ impl eframe::App for CmcQuantApp {
                             channels: &self.alert_channels,
                             show_alert_drawer: &mut self.show_liquidity_alert_drawer,
                         },
-                    );
+                    ))
+                    .inner;
                     if prev_bp != self.boxplot_mode
                         || actions.alert_rule_changed
                         || actions.view_prefs_changed
@@ -1817,7 +1822,10 @@ impl eframe::App for CmcQuantApp {
                         .get(self.selected_tracker_idx)
                         .map(|t| t.symbol.split(['/', ' ']).next().unwrap_or("BTC").to_string())
                         .unwrap_or_else(|| "BTC".to_string());
-                    let actions = render_mcp_settings_tab(
+                    let actions = egui::ScrollArea::vertical()
+                        .id_salt("mcp_tab_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| render_mcp_settings_tab(
                         ui,
                         HubViewContext {
                             has_api_key: has_key,
@@ -1841,7 +1849,8 @@ impl eframe::App for CmcQuantApp {
                             delivery_logs: &self.delivery_logs,
                             sqlite_db_label: &self.sqlite_db_label,
                         },
-                    );
+                    ))
+                    .inner;
                     if let Some(t) = actions.new_toast {
                         self.toast = Some(t);
                     }

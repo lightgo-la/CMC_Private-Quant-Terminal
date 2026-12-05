@@ -306,6 +306,99 @@ pub fn alert_drawer_frame(rule_enabled: bool) -> Frame {
         .inner_margin(Margin::symmetric(16, 12))
 }
 
+/// Frame-based widgets (pills, chips, segmented controls) are child UIs, which egui's
+/// wrapping layouts do not move to the next row on their own. Call this with the widget's
+/// expected width first: inside a horizontal wrapping layout it ends the row when the widget
+/// would not fit the remaining space but fits a fresh row.
+pub fn ensure_room_in_row(ui: &mut Ui, width: f32) {
+    let layout = ui.layout();
+    if layout.main_wrap
+        && layout.is_horizontal()
+        && width > remaining_row_width(ui) + 0.5_f32
+        && width <= ui.max_rect().width() + 0.5_f32
+    {
+        ui.end_row();
+    }
+}
+
+/// Room a `Slider` with its value box needs. egui lays a slider and its value out in a
+/// non-wrapping horizontal group, so wrapping rows must make room for it explicitly.
+pub fn slider_room(ui: &Ui) -> f32 {
+    ui.spacing().slider_width + 76.0_f32
+}
+
+/// Room a `ComboBox` button needs (its own width setting plus the arrow).
+pub fn combo_room(ui: &Ui) -> f32 {
+    ui.spacing().combo_width.max(150.0_f32) + 28.0_f32
+}
+
+/// Width that buttons with `labels` (plus spacing before each) take on a row, measured with
+/// the button text style, so a text field can take exactly the rest instead of a guessed
+/// constant (a guess 6 px too small pushed the whole card past the window).
+pub fn buttons_room(ui: &Ui, labels: &[&str]) -> f32 {
+    let pad = ui.spacing().button_padding.x * 2.0_f32;
+    let gap = ui.spacing().item_spacing.x;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    labels
+        .iter()
+        .map(|l| {
+            ui.fonts(|f| f.layout_no_wrap((*l).to_owned(), font.clone(), Color32::WHITE).size().x)
+                + pad
+                + gap
+                + 4.0_f32
+        })
+        .sum::<f32>()
+        + gap
+}
+
+/// Space left on the current row. In egui's wrapping layouts `available_width()` reports the
+/// whole row width even after widgets were placed, so it cannot tell whether the next one fits.
+pub fn remaining_row_width(ui: &Ui) -> f32 {
+    let layout = ui.layout();
+    if layout.is_horizontal() && layout.main_wrap {
+        (ui.max_rect().right() - ui.cursor().min.x).max(0.0_f32)
+    } else {
+        ui.available_width()
+    }
+}
+
+/// Width of `text` in the proportional font at `size`.
+pub fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
+    ui.fonts(|f| {
+        f.layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
+/// Columns like [`Ui::columns`] but with a plain (non-justified) top-down layout. egui's
+/// columns are `top_down_justified`, which makes wrapped labels *justified*: Korean lines with
+/// few spaces were stretched letter by letter ("이 상 치 제 외").
+pub fn plain_columns<R>(ui: &mut Ui, num_columns: usize, add_contents: impl FnOnce(&mut [Ui]) -> R) -> R {
+    let spacing = ui.spacing().item_spacing.x;
+    let total_spacing = spacing * (num_columns as f32 - 1.0_f32);
+    let column_width = ((ui.available_width() - total_spacing) / num_columns as f32).max(1.0_f32);
+    let top_left = ui.cursor().min;
+    let mut columns: Vec<Ui> = (0..num_columns)
+        .map(|i| {
+            let pos = top_left + Vec2::new(i as f32 * (column_width + spacing), 0.0_f32);
+            let rect = Rect::from_min_max(pos, egui::pos2(pos.x + column_width, ui.max_rect().bottom()));
+            let mut col = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+            );
+            col.set_width(column_width);
+            col
+        })
+        .collect();
+    let result = add_contents(&mut columns[..]);
+    let max_height = columns.iter().map(|c| c.min_size().y).fold(0.0_f32, f32::max);
+    let size = Vec2::new(ui.available_width(), max_height);
+    ui.advance_cursor_after_rect(Rect::from_min_size(top_left, size));
+    result
+}
+
 /// Width a one-line segmented control with `labels` needs (text + button padding + frame).
 fn segmented_control_width(ui: &Ui, labels: &[&str]) -> f32 {
     let font = FontId::proportional(11.5_f32);
@@ -330,11 +423,11 @@ pub fn segmented_control<T: Copy + PartialEq>(
 ) -> bool {
     let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
     let needed = segmented_control_width(ui, &labels);
-    if needed > ui.available_width() + 0.5_f32 {
-        let full_row = ui.max_rect().width();
-        if ui.layout().main_wrap && needed <= full_row + 0.5_f32 {
+    if needed > remaining_row_width(ui) + 0.5_f32 {
+        let wraps = ui.layout().main_wrap && ui.layout().is_horizontal();
+        if wraps && needed <= ui.max_rect().width() + 0.5_f32 {
             ui.end_row();
-        } else if needed > full_row + 0.5_f32 || !ui.layout().main_wrap {
+        } else {
             return compact_choice(ui, current, options);
         }
     }
@@ -435,25 +528,34 @@ pub fn leading_trailing_row(
     let gap = ui.spacing().item_spacing.x * 2.0_f32;
     let inline = remembered > 0.0_f32 && avail - remembered - gap >= min_leading_width;
 
+    // The trailing block gets an explicit one-row box: a bare right-to-left layout would take
+    // (and vertically centre in) all remaining height and push everything below off-screen.
+    let row_h = ui.spacing().interact_size.y;
     let measured = if inline {
         ui.horizontal(|ui| {
             let left_w = (avail - remembered - gap).max(0.0_f32);
             ui.allocate_ui_with_layout(
-                Vec2::new(left_w, 0.0_f32),
+                Vec2::new(left_w, row_h),
                 egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
                 leading,
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.scope(trailing).response.rect.width()
-            })
+            let right_w = ui.available_width().max(0.0_f32);
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, row_h),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| ui.scope(trailing).response.rect.width(),
+            )
             .inner
         })
         .inner
     } else {
         ui.horizontal_wrapped(leading);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true), |ui| {
-            ui.scope(trailing).response.rect.width()
-        })
+        let full_w = ui.available_width();
+        ui.allocate_ui_with_layout(
+            Vec2::new(full_w, row_h),
+            egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+            |ui| ui.scope(trailing).response.rect.width(),
+        )
         .inner
     };
     if (measured - remembered).abs() > 0.5_f32 {
@@ -544,6 +646,8 @@ pub fn channel_toggle_chip(
     configured: bool,
     brand_color: Color32,
 ) -> bool {
+    let extra = if *selected && !configured { 62.0_f32 } else { 0.0_f32 };
+    ensure_room_in_row(ui, text_width(ui, label, 11.5_f32) + 44.0_f32 + extra);
     let fill = if *selected {
         Color32::from_rgba_unmultiplied(brand_color.r(), brand_color.g(), brand_color.b(), 26)
     } else {
@@ -832,6 +936,10 @@ pub fn kpi_card(
 }
 
 pub fn status_pill(ui: &mut Ui, text: &str, accent: Color32) {
+    let width = text_width(ui, text, 11.0_f32) + 18.0_f32;
+    ensure_room_in_row(ui, width);
+    // A pill wider than a whole row is elided (full text on hover) instead of overflowing.
+    let max_text_w = (ui.max_rect().width() - 18.0_f32).max(24.0_f32);
     let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 22);
     let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 115);
     Frame::NONE
@@ -840,7 +948,11 @@ pub fn status_pill(ui: &mut Ui, text: &str, accent: Color32) {
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0_f32).strong().color(accent));
+            ui.set_max_width(max_text_w);
+            ui.add(
+                egui::Label::new(RichText::new(text).size(11.0_f32).strong().color(accent))
+                    .wrap_mode(egui::TextWrapMode::Truncate),
+            );
         });
 }
 
@@ -1169,6 +1281,59 @@ mod layout_tests {
             });
             assert!(used <= avail + 1.0, "width {width}: row {used} > available {avail}");
         }
+    }
+
+    #[test]
+    fn leading_trailing_row_does_not_swallow_the_remaining_height() {
+        for width in [220.0_f32, 1400.0] {
+            let mut h = 0.0_f32;
+            run_frame(width, |ui| {
+                let r = ui.scope(|ui| {
+                    leading_trailing_row(
+                        ui,
+                        "h",
+                        200.0,
+                        |ui| {
+                            let _ = ui.label("실시간 감시 워치리스트");
+                        },
+                        |ui| {
+                            let _ = ui.label("+비교 · 클릭선택");
+                        },
+                    );
+                });
+                h = r.response.rect.height();
+            });
+            assert!(h < 80.0, "width {width}: row took {h} px of a 600 px panel");
+        }
+    }
+
+    #[test]
+    fn pills_wrap_inside_wrapping_rows() {
+        let mut used = 0.0_f32;
+        let mut avail = 0.0_f32;
+        run_frame(240.0, |ui| {
+            avail = ui.available_width();
+            let r = ui.scope(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for t in ["판단 불가 (커버리지 부족)", "이상치 풀 2곳", "RWA · Tokenized Gold"] {
+                        status_pill(ui, t, Color32::RED);
+                    }
+                });
+            });
+            used = r.response.rect.width();
+        });
+        assert!(used <= avail + 1.0, "{used} > {avail}");
+    }
+
+    #[test]
+    fn plain_columns_do_not_justify_labels() {
+        let mut justified = true;
+        run_frame(600.0, |ui| {
+            plain_columns(ui, 3, |cols| {
+                justified = cols[0].layout().horizontal_justify();
+            });
+        });
+        assert!(!justified);
     }
 
     #[test]

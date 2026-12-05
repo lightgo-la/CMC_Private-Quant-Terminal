@@ -8,7 +8,7 @@ use crate::alerts::{
 use crate::stats::online::AssetAnomalyTracker;
 use crate::ui::format_price;
 use crate::ui::theme::{
-    accent_bar, card_frame, channel_toggle_chip, gold_action_button, section_heading,
+    accent_bar, card_frame, channel_toggle_chip, combo_room, ensure_room_in_row, slider_room, gold_action_button, section_heading,
     segmented_control, status_pill, ACCENT_CRIMSON, ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD,
     ACCENT_TELEGRAM, ACCENT_WHATSAPP, BG_INSET, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
@@ -224,6 +224,7 @@ fn render_rule_row(
                     .changed();
 
                 ui.label(RichText::new("지표").size(11.5_f32).color(TEXT_SECONDARY));
+                ensure_room_in_row(ui, combo_room(ui));
                 egui::ComboBox::from_id_salt(("custom_metric", rule.id))
                     .selected_text(rule.metric.label_ko())
                     .width(150.0_f32)
@@ -233,6 +234,7 @@ fn render_rule_row(
                         }
                     });
 
+                ensure_room_in_row(ui, combo_room(ui));
                 egui::ComboBox::from_id_salt(("custom_cmp", rule.id))
                     .selected_text(rule.comparator.label_ko())
                     .width(118.0_f32)
@@ -316,6 +318,7 @@ fn render_rule_row(
                 );
                 let mut cd = rule.cooldown_secs as i32;
                 ui.label(RichText::new("쿨다운").size(11.5_f32).color(TEXT_SECONDARY));
+                ensure_room_in_row(ui, slider_room(ui));
                 if ui
                     .add(egui::Slider::new(&mut cd, 30..=86_400).logarithmic(true).suffix("초"))
                     .changed()

@@ -8,7 +8,7 @@ use crate::stats::online::AssetAnomalyTracker;
 use crate::ui::custom_alerts::render_custom_alerts_card;
 use crate::ui::theme::{
     accent_bar, card_frame, gold_action_button, insight_banner, live_dot, section_heading,
-    leading_trailing_row, segmented_control, status_pill, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON,
+    buttons_room, leading_trailing_row, plain_columns, segmented_control, status_pill, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON,
     ACCENT_CYAN, ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD, ACCENT_GOLD_METALLIC,
     ACCENT_TELEGRAM, ACCENT_VIOLET, ACCENT_WHATSAPP, BG_INSET, BORDER_SUBTLE, TEXT_GOLD_STRONG,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -24,6 +24,9 @@ enum RightInspectorTab {
     AnomalyTimeline,
     McpJsonPayload,
 }
+
+/// Below this content width the two-column layout stacks vertically.
+const STACK_BELOW_WIDTH: f32 = 1_000.0;
 
 pub struct HubViewContext<'a> {
     pub has_api_key: bool,
@@ -144,11 +147,14 @@ pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSetti
 
     ui.add_space(9.0_f32);
 
-    ui.columns(2, |cols| {
-        render_messenger_channels_card(&mut cols[0], ctx.channels, &mut actions);
-        cols[0].add_space(9.0_f32);
+    // Two columns need ~1,000 px; below that the cards stack so neither is squeezed under
+    // its content width (which made the left card run underneath the right one).
+    let stacked = ui.available_width() < STACK_BELOW_WIDTH;
+    let mut render_left = |ui: &mut Ui, actions: &mut McpSettingsActions| {
+        render_messenger_channels_card(ui, ctx.channels, actions);
+        ui.add_space(9.0_f32);
         render_cmc_api_and_mcp_card(
-            &mut cols[0],
+            ui,
             CmcCardInput {
                 has_api_key: ctx.has_api_key,
                 api_key: ctx.api_key,
@@ -162,17 +168,28 @@ pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSetti
                 mcp_port: ctx.mcp_port,
                 sqlite_db_label: ctx.sqlite_db_label,
             },
-            &mut actions,
+            actions,
         );
-
+    };
+    let render_right = |ui: &mut Ui, actions: &mut McpSettingsActions| {
         render_right_inspector_card(
-            &mut cols[1],
+            ui,
             ctx.delivery_logs,
             ctx.anomalies,
             ctx.cached_mcp_json,
-            &mut actions,
+            actions,
         );
-    });
+    };
+    if stacked {
+        render_left(ui, &mut actions);
+        ui.add_space(9.0_f32);
+        render_right(ui, &mut actions);
+    } else {
+        plain_columns(ui, 2, |cols| {
+            render_left(&mut cols[0], &mut actions);
+            render_right(&mut cols[1], &mut actions);
+        });
+    }
 
     actions
 }
@@ -306,7 +323,7 @@ fn render_messenger_channels_card(
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut channels.telegram.chat_id)
-                                .desired_width((ui.available_width() - 155.0_f32).max(120.0_f32))
+                                .desired_width((ui.available_width() - buttons_room(ui, &["Telegram 테스트"])).max(120.0_f32))
                                 .hint_text("예: -100192837465 또는 개인 Chat ID"),
                         )
                         .changed()
@@ -359,7 +376,7 @@ fn render_messenger_channels_card(
                         .add(
                             egui::TextEdit::singleline(&mut channels.discord.webhook_url)
                                 .password(!reveal_secrets)
-                                .desired_width((ui.available_width() - 150.0_f32).max(120.0_f32))
+                                .desired_width((ui.available_width() - buttons_room(ui, &["Discord 테스트"])).max(120.0_f32))
                                 .hint_text("https://discord.com/api/webhooks/..."),
                         )
                         .changed()
@@ -475,7 +492,7 @@ fn render_messenger_channels_card(
                         .add(
                             egui::TextEdit::singleline(&mut channels.whatsapp.api_key_or_token)
                                 .password(!reveal_secrets)
-                                .desired_width((ui.available_width() - 155.0_f32).max(115.0_f32))
+                                .desired_width((ui.available_width() - buttons_room(ui, &["WhatsApp 테스트"])).max(115.0_f32))
                                 .hint_text(key_hint),
                         )
                         .changed()
@@ -545,7 +562,7 @@ fn render_cmc_api_and_mcp_card(
             let resp = ui.add(
                 egui::TextEdit::singleline(input.api_key)
                     .password(!reveal_key)
-                    .desired_width((ui.available_width() - 148.0_f32).max(120.0_f32))
+                    .desired_width((ui.available_width() - buttons_room(ui, &["숨김", "연결 적용"])).max(120.0_f32))
                     .hint_text("X-CMC_PRO_API_KEY 입력"),
             );
             if input.focus_api_key {

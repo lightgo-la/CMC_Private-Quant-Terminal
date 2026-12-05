@@ -2,7 +2,7 @@ use crate::alerts::{AlertChannelsConfig, AnomalyAlertRule, AnomalyTriggerScope};
 use crate::stats::online::{AssetAnomalyTracker, TickMetricPoint};
 use crate::ui::theme::{
     accent_bar, alert_drawer_frame, card_frame, channel_toggle_chip, gold_action_button,
-    insight_banner, kpi_card, leading_trailing_row, loading_card, section_heading, segmented_control, sortable_header,
+    ensure_room_in_row, insight_banner, slider_room, kpi_card, leading_trailing_row, loading_card, plain_columns, text_width, section_heading, segmented_control, sortable_header,
     status_pill, zscore_meter, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON, ACCENT_CYAN,
     ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD, ACCENT_GOLD_METALLIC, ACCENT_ROSE,
     ACCENT_TELEGRAM, ACCENT_VIOLET, ACCENT_WHATSAPP, BG_CANVAS, BG_CARD, BORDER_STRONG,
@@ -312,6 +312,10 @@ pub fn render_anomaly_tab(ui: &mut Ui, ctx: AnomalyViewContext<'_>) -> AnomalyTa
                 }),
         )
         .show_inside(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("anomaly_inspector_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
             render_inspector_panel(
                 ui,
                 InspectorInput {
@@ -326,6 +330,7 @@ pub fn render_anomaly_tab(ui: &mut Ui, ctx: AnomalyViewContext<'_>) -> AnomalyTa
                 },
                 &mut actions,
             );
+                });
         });
 
     actions
@@ -607,6 +612,7 @@ fn render_anomaly_alert_drawer(
 
             ui.separator();
             ui.label(RichText::new("최소 |Z|:").size(11.5_f32).color(TEXT_SECONDARY));
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add(
                     egui::Slider::new(&mut rule.min_abs_z, 1.5..=6.0)
@@ -630,6 +636,7 @@ fn render_anomaly_alert_drawer(
 
             ui.separator();
             ui.label(RichText::new("거래량 배수 ≥").size(11.5_f32).color(TEXT_SECONDARY));
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add(
                     egui::Slider::new(&mut rule.min_volume_ratio, 1.0..=4.0)
@@ -644,6 +651,7 @@ fn render_anomaly_alert_drawer(
 
             let mut cd_i32 = rule.cooldown_secs as i32;
             ui.label(RichText::new("쿨다운:").size(11.5_f32).color(TEXT_SECONDARY));
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add(egui::Slider::new(&mut cd_i32, 10..=600).suffix("초"))
                 .changed()
@@ -954,6 +962,9 @@ struct InspectorInput<'a> {
     pin_selected_in_compare: &'a mut bool,
 }
 
+/// Charts never shrink below this; short windows scroll the inspector instead.
+const MIN_CHART_HEIGHT: f32 = 170.0;
+
 fn render_inspector_panel(
     ui: &mut Ui,
     input: InspectorInput<'_>,
@@ -1126,7 +1137,7 @@ fn render_inspector_panel(
 
     ui.add_space(8.0_f32);
 
-    ui.columns(3, |cols| {
+    plain_columns(ui, 3, |cols| {
         kpi_card(
             &mut cols[0],
             "로그거래량 Z-Score (누적 / 이동)",
@@ -1202,6 +1213,7 @@ fn render_inspector_panel(
 
             ui.separator();
             ui.label(RichText::new("임계").size(11.0_f32).color(TEXT_SECONDARY));
+            ensure_room_in_row(ui, slider_room(ui));
             ui.add(
                 egui::Slider::new(z_threshold, 1.5..=5.0)
                     .step_by(0.1)
@@ -1211,6 +1223,7 @@ fn render_inspector_panel(
 
             let mut win_i32 = *rolling_window as i32;
             ui.label(RichText::new("윈도우").size(11.0_f32).color(TEXT_SECONDARY));
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add(egui::Slider::new(&mut win_i32, 5..=60).suffix("틱"))
                 .changed()
@@ -1265,13 +1278,13 @@ fn render_inspector_panel(
         }
 
         ui.add_space(6.0_f32);
-        let avail_h = (ui.available_height() - 18.0_f32).max(195.0_f32);
+        let avail_h = (ui.available_height() - 18.0_f32).max(2.0_f32 * MIN_CHART_HEIGHT);
         let axis_link_id = Id::new("anomaly_dual_chart_axis_link");
 
         match *chart_view {
             AnomalyChartView::Dual => {
                 let tr_sel = &trackers[*selected_idx];
-                let h = ((avail_h - 36.0_f32) * 0.5_f32).max(108.0_f32);
+                let h = ((avail_h - 36.0_f32) * 0.5_f32).max(MIN_CHART_HEIGHT);
                 render_zscore_plot(ui, tr_sel, *z_threshold, h, axis_link_id);
                 ui.add_space(6.0_f32);
                 render_volume_band_plot(ui, tr_sel, *z_threshold, h, axis_link_id);
@@ -1494,6 +1507,7 @@ fn render_comparison_selector_bar(
                 tr.symbol.clone()
             };
 
+            ensure_room_in_row(ui, text_width(ui, &chip_label, 11.5_f32) + 20.0_f32);
             let resp = Frame::NONE
                 .fill(fill)
                 .stroke(stroke)

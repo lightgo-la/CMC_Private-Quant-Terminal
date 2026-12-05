@@ -2,7 +2,7 @@ use crate::alerts::{AlertChannelsConfig, ConditionJoinMode, LiquidityAlertRule};
 use crate::stats::liquidity::{AssetLiquidityReport, ConcentrationGrade, MarketType, RiskLevel};
 use crate::ui::theme::{
     accent_bar, alert_drawer_frame, card_frame, channel_toggle_chip, gold_action_button, hhi_gauge,
-    insight_banner, leading_trailing_row, fitted_label, loading_card, section_heading, segmented_control, sortable_header, status_pill,
+    ensure_room_in_row, insight_banner, slider_room, leading_trailing_row, fitted_label, loading_card, plain_columns, text_width, section_heading, segmented_control, sortable_header, status_pill,
     ACCENT_AMBER, ACCENT_CRIMSON, ACCENT_CYAN, ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD,
     ACCENT_GOLD_METALLIC, ACCENT_ROSE, ACCENT_TELEGRAM, ACCENT_VIOLET, ACCENT_WHATSAPP, BG_CARD,
     BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, KPI_CARD_MIN_HEIGHT, TEXT_GOLD_STRONG,
@@ -186,7 +186,23 @@ pub fn render_liquidity_tab(ui: &mut Ui, ctx: LiquidityViewContext<'_>) -> Liqui
     let remaining_h = ui.available_height().max(390.0_f32);
     let plot_height = (remaining_h * 0.49_f32).clamp(190.0_f32, 345.0_f32);
 
-    if *ctx.full_width_chart {
+    // Side by side needs ~1,050 px; narrower windows stack both charts at full width.
+    let auto_stacked = !*ctx.full_width_chart && ui.available_width() < 1_050.0_f32;
+    if auto_stacked {
+        render_unified_comparison_card(
+            ui,
+            ctx.reports,
+            ctx.selected_idx,
+            ctx.boxplot_mode,
+            ctx.compared_assets,
+            ctx.full_width_chart,
+            plot_height,
+            &mut actions,
+        );
+        ui.add_space(8.0_f32);
+        let selected = &ctx.reports[*ctx.selected_idx];
+        render_share_barchart_card(ui, selected, plot_height + 28.0_f32);
+    } else if *ctx.full_width_chart {
         render_unified_comparison_card(
             ui,
             ctx.reports,
@@ -198,7 +214,7 @@ pub fn render_liquidity_tab(ui: &mut Ui, ctx: LiquidityViewContext<'_>) -> Liqui
             &mut actions,
         );
     } else {
-        ui.columns(2, |cols| {
+        plain_columns(ui, 2, |cols| {
             render_unified_comparison_card(
                 &mut cols[0],
                 ctx.reports,
@@ -253,6 +269,12 @@ fn render_asset_selector_strip(
                 Stroke::new(1.0_f32, BORDER_SUBTLE)
             };
 
+            ensure_room_in_row(
+                ui,
+                text_width(ui, &r.symbol, 12.5_f32)
+                    + text_width(ui, short_risk(r.risk_level), 11.0_f32)
+                    + 34.0_f32,
+            );
             let resp = Frame::NONE
                 .fill(bg)
                 .stroke(stroke)
@@ -455,6 +477,7 @@ fn render_liquidity_alert_drawer(
             {
                 actions.alert_rule_changed = true;
             }
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add_enabled(
                     rule.check_spread,
@@ -476,6 +499,7 @@ fn render_liquidity_alert_drawer(
             {
                 actions.alert_rule_changed = true;
             }
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add_enabled(
                     rule.check_hhi,
@@ -497,6 +521,7 @@ fn render_liquidity_alert_drawer(
                 actions.alert_rule_changed = true;
             }
             let mut out_i32 = rule.min_outlier_venues as i32;
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add_enabled(
                     rule.check_outliers,
@@ -516,6 +541,7 @@ fn render_liquidity_alert_drawer(
             {
                 actions.alert_rule_changed = true;
             }
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add_enabled(
                     rule.check_risk_score,
@@ -531,6 +557,7 @@ fn render_liquidity_alert_drawer(
 
             let mut cd_i32 = rule.cooldown_secs as i32;
             ui.label(RichText::new("쿨다운:").size(11.5_f32).color(TEXT_SECONDARY));
+            ensure_room_in_row(ui, slider_room(ui));
             if ui
                 .add(egui::Slider::new(&mut cd_i32, 30..=900).suffix("초"))
                 .changed()
@@ -633,13 +660,13 @@ fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport)
 }
 
 fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
-    ui.columns(3, |cols| {
+    plain_columns(ui, 3, |cols| {
         card_frame().show(&mut cols[0], |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(KPI_CARD_MIN_HEIGHT);
             let accent = grade_color(selected.hhi.grade);
             accent_bar(ui, accent);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("유동성 쏠림 지수 (DOJ/FTC HHI)")
                         .size(11.5_f32)
@@ -762,7 +789,7 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
             let r_col = risk_color(selected.risk_level);
             accent_bar(ui, r_col);
             let p = &selected.price_percentiles;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("종합 리스크 & 가격 사분위수")
                         .size(11.5_f32)
@@ -964,6 +991,7 @@ fn render_unified_comparison_card(
 
                 for r in reports {
                     let on = compared_assets.contains(&r.symbol);
+                    ensure_room_in_row(ui, text_width(ui, &r.symbol, 11.5_f32) + 22.0_f32);
                     let chip = Frame::NONE
                         .fill(if on {
                             Color32::from_rgba_unmultiplied(24, 90, 219, 28)
