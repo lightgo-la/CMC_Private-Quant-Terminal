@@ -389,6 +389,31 @@ struct BriefingBannerInput<'a> {
     chart_view: &'a mut AnomalyChartView,
 }
 
+/// The banner's "Recent Anomalies" strip only shows breaches from this window; older events
+/// (e.g. restored from SQLite after a restart, possibly scored by an older engine) stay in the
+/// Tab 03 timeline but no longer read as "just happened".
+pub const RECENT_ANOMALY_WINDOW_SECS: i64 = 2 * 3600;
+
+/// Up to `limit` events newer than `now - window_secs`, newest first. Events whose timestamp
+/// cannot be parsed are treated as old.
+fn recent_anomalies<'a>(
+    events: impl DoubleEndedIterator<Item = &'a AnomalyEvent>,
+    now: chrono::DateTime<chrono::Utc>,
+    window_secs: i64,
+    limit: usize,
+) -> Vec<&'a AnomalyEvent> {
+    let cutoff = now - chrono::Duration::seconds(window_secs);
+    events
+        .rev()
+        .filter(|ev| {
+            chrono::DateTime::parse_from_rfc3339(&ev.timestamp_utc)
+                .map(|t| t.with_timezone(&chrono::Utc) >= cutoff)
+                .unwrap_or(false)
+        })
+        .take(limit)
+        .collect()
+}
+
 fn render_briefing_banner(
     ui: &mut Ui,
     input: BriefingBannerInput<'_>,
@@ -600,14 +625,24 @@ fn render_briefing_banner(
                         .strong()
                         .color(pal.text_secondary),
                 );
-                if anomalies.is_empty() {
+                let recent = recent_anomalies(
+                    anomalies.iter(),
+                    chrono::Utc::now(),
+                    RECENT_ANOMALY_WINDOW_SECS,
+                    6,
+                );
+                if recent.is_empty() {
                     ui.label(
-                        RichText::new("No threshold breaches recorded yet (live anomaly chips appear here automatically)")
-                            .size(10.5_f32)
-                            .color(pal.text_muted),
+                        RichText::new(if anomalies.is_empty() {
+                            "No threshold breaches recorded yet (live anomaly chips appear here automatically)"
+                        } else {
+                            "No threshold breaches in the last 2 h (older events: Tab 03 timeline)"
+                        })
+                        .size(10.5_f32)
+                        .color(pal.text_muted),
                     );
                 } else {
-                    for ev in anomalies.iter().rev().take(6) {
+                    for ev in recent {
                         let pz = if ev.rolling_price_z.abs() >= ev.welford_price_z.abs() {
                             ev.rolling_price_z
                         } else {
@@ -3434,5 +3469,47 @@ mod tests {
         ];
         let resolved = resolve_compared_tracker_indices(&trackers, 0, &keys, true);
         assert_eq!(resolved, vec![0, 1, 2]);
+    }
+
+    fn event_at(id: u64, ts: &str, symbol: &str) -> AnomalyEvent {
+        AnomalyEvent {
+            id,
+            timestamp_utc: ts.into(),
+            symbol: symbol.into(),
+            name: symbol.into(),
+            source: "CMC Spot".into(),
+            price_usd: 1.0,
+            volume_24h_usd: 1.0,
+            welford_vol_z: 108.4,
+            rolling_vol_z: 108.4,
+            welford_price_z: 0.0,
+            rolling_price_z: 0.0,
+            max_abs_z: 108.4,
+            volume_vs_mean_ratio: 1.02,
+            trigger_reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_recent_anomaly_strip_drops_events_older_than_window() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-05T13:44:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let events: VecDeque<AnomalyEvent> = [
+            event_at(1, "2026-12-05T05:41:34.238146300+00:00", "LEO"), // restored, 8 h old
+            event_at(2, "not a timestamp", "BAD"),
+            event_at(3, "2026-12-05T12:00:00Z", "TRX"),
+            event_at(4, "2026-12-05T13:40:00Z", "BTC"),
+            event_at(5, "2026-12-05T13:43:00Z", "ETH"),
+        ]
+        .into_iter()
+        .collect();
+        let got: Vec<&str> = recent_anomalies(events.iter(), now, RECENT_ANOMALY_WINDOW_SECS, 6)
+            .iter()
+            .map(|e| e.symbol.as_str())
+            .collect();
+        assert_eq!(got, vec!["ETH", "BTC", "TRX"], "newest first, 8 h-old and unparsable dropped");
+        let capped = recent_anomalies(events.iter(), now, RECENT_ANOMALY_WINDOW_SECS, 2);
+        assert_eq!(capped.len(), 2);
     }
 }
