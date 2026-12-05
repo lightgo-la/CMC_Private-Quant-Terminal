@@ -1,13 +1,48 @@
-//! Shared vector rasterizer for the application crest icon (used by both the runtime window
-//! viewport and `build.rs` when embedding the Windows `.exe` icon resource).
+//! The application crest: one geometry and one colour set shared by the sidebar logo
+//! (`ui::theme::paint_brand_crest`), the window/taskbar icon (`main.rs`) and the `.exe` icon
+//! resource (`build.rs`, which includes this file by path, so it must stay dependency-free).
+//!
+//! Colours are the Ice-Azure Light palette (the default theme) with the "live" status dot; a
+//! test in `ui::theme` checks they still equal the palette constants.
 
-/// Renders the terminal crest icon into a `side x side` RGBA8 buffer with 4x4 supersampling.
-/// Matches the in-window sidebar crest (`ui::theme::paint_app_crest`): rounded sapphire frame,
-/// inner azure inset, faceted center diamond with pinhole, and bottom-right live status dot.
+/// Edge length of the crest in logical points (the sidebar draws it at this size).
+pub const CREST_SIZE: f32 = 34.0;
+/// Corner radius of the outer card.
+pub const CREST_CORNER: f32 = 10.0;
+/// Width of the outer border, drawn inside the card.
+pub const CREST_BORDER: f32 = 1.4;
+/// Inset of the tinted inner square from the card edge, and its corner radius.
+pub const CREST_INSET: f32 = 3.8;
+pub const CREST_INSET_CORNER: f32 = 7.0;
+/// Half-diagonal of the centre diamond, and the width of its rim (centred on the edge).
+pub const CREST_DIAMOND_R: f32 = 7.2;
+pub const CREST_DIAMOND_RIM: f32 = 1.2;
+/// Radius of the pinhole in the diamond centre.
+pub const CREST_PIN_R: f32 = 2.2;
+/// Status dot: distance of its centre from the bottom-right corner, halo radius, dot radius.
+pub const CREST_DOT_OFFSET: f32 = 4.2;
+pub const CREST_DOT_HALO_R: f32 = 4.4;
+pub const CREST_DOT_R: f32 = 2.9;
+
+/// Card fill (`BG_CARD`).
+pub const CREST_CARD_RGB: [u8; 3] = [242, 248, 255];
+/// Outer border (`BORDER_STRONG`).
+pub const CREST_BORDER_RGB: [u8; 3] = [56, 114, 204];
+/// Inner tint colour and its alpha in the light theme.
+pub const CREST_INSET_RGB: [u8; 3] = [56, 128, 246];
+pub const CREST_INSET_ALPHA_LIGHT: u8 = 38;
+pub const CREST_INSET_ALPHA_DARK: u8 = 52;
+/// Diamond fill (`ACCENT_GOLD_METALLIC`) and rim (`ACCENT_GOLD`).
+pub const CREST_DIAMOND_RGB: [u8; 3] = [56, 128, 246];
+pub const CREST_DIAMOND_RIM_RGB: [u8; 3] = [24, 90, 219];
+/// Status dot when the live feed is connected (`ACCENT_EMERALD`).
+pub const CREST_STATUS_RGB: [u8; 3] = [10, 135, 100];
+
+/// Renders the crest into a `side x side` RGBA8 buffer with 4x4 supersampling.
 pub fn render_crest_rgba(side: u32) -> Vec<u8> {
     let n = side.max(16) as usize;
     let mut out = vec![0u8; n * n * 4];
-    let inv = 34.0_f32 / n as f32;
+    let inv = CREST_SIZE / n as f32;
 
     for py in 0..n {
         for px in 0..n {
@@ -20,22 +55,21 @@ pub fn render_crest_rgba(side: u32) -> Vec<u8> {
                 for sx in 0..4 {
                     let ux = (px as f32 + (sx as f32 + 0.5) * 0.25) * inv;
                     let uy = (py as f32 + (sy as f32 + 0.5) * 0.25) * inv;
-                    let [r, g, b, a] = sample_crest_34(ux, uy);
-                    let af = a as f32 / 255.0;
-                    r_acc += r as f32 * af;
-                    g_acc += g as f32 * af;
-                    b_acc += b as f32 * af;
-                    a_acc += af;
+                    if let Some([r, g, b]) = sample_crest(ux, uy) {
+                        r_acc += r as f32;
+                        g_acc += g as f32;
+                        b_acc += b as f32;
+                        a_acc += 1.0;
+                    }
                 }
             }
 
             let idx = (py * n + px) * 4;
-            if a_acc > 1e-4 {
-                let inv_a = 1.0 / a_acc;
-                out[idx] = (r_acc * inv_a).round().clamp(0.0, 255.0) as u8;
-                out[idx + 1] = (g_acc * inv_a).round().clamp(0.0, 255.0) as u8;
-                out[idx + 2] = (b_acc * inv_a).round().clamp(0.0, 255.0) as u8;
-                out[idx + 3] = ((a_acc / 16.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+            if a_acc > 0.0 {
+                out[idx] = (r_acc / a_acc).round() as u8;
+                out[idx + 1] = (g_acc / a_acc).round() as u8;
+                out[idx + 2] = (b_acc / a_acc).round() as u8;
+                out[idx + 3] = ((a_acc / 16.0) * 255.0).round() as u8;
             }
         }
     }
@@ -43,62 +77,51 @@ pub fn render_crest_rgba(side: u32) -> Vec<u8> {
     out
 }
 
-/// Evaluates one point in the `34x34` canonical crest coordinate space.
-fn sample_crest_34(x: f32, y: f32) -> [u8; 4] {
-    let cx = 17.0_f32;
-    let cy = 17.0_f32;
+/// Colour at one point of the crest in `CREST_SIZE` coordinates; `None` outside the card.
+/// Layer order and geometry follow `ui::theme::paint_brand_crest`.
+fn sample_crest(x: f32, y: f32) -> Option<[u8; 3]> {
+    let half = CREST_SIZE / 2.0;
+    let (dx, dy) = (x - half, y - half);
 
-    // Outer rounded square `[0.8 .. 33.2]`, corner radius `9.6`
-    let outer_d = sd_rounded_box(x - cx, y - cy, 16.2, 16.2, 9.6);
+    // The status dot and its halo are painted last and may overhang the rounded corner.
+    let dot_c = CREST_SIZE - CREST_DOT_OFFSET;
+    let dot_r = (x - dot_c).hypot(y - dot_c);
+    if dot_r <= CREST_DOT_R {
+        return Some(CREST_STATUS_RGB);
+    }
+    if dot_r <= CREST_DOT_HALO_R {
+        return Some(CREST_CARD_RGB);
+    }
+
+    let outer_d = sd_rounded_box(dx, dy, half, half, CREST_CORNER);
     if outer_d > 0.0 {
-        return [0, 0, 0, 0];
+        return None;
+    }
+    let mut rgb = CREST_CARD_RGB;
+
+    let inset_half = half - CREST_INSET;
+    if sd_rounded_box(dx, dy, inset_half, inset_half, CREST_INSET_CORNER) <= 0.0 {
+        rgb = egui_blend_over(rgb, CREST_INSET_RGB, CREST_INSET_ALPHA_LIGHT);
     }
 
-    // Subtle vertical card gradient + crisp sapphire border (`1.45` units thick)
-    let t_y = (y / 34.0).clamp(0.0, 1.0);
-    let card_bg = lerp_rgb([23, 43, 78], [13, 25, 47], t_y);
-    let mut rgb = if outer_d > -1.45 {
-        [62, 134, 242]
-    } else {
-        card_bg
-    };
-
-    // Inner rounded square inset (`shrink 4.0`, corner radius `6.8`)
-    let inner_d = sd_rounded_box(x - cx, y - cy, 12.2, 12.2, 6.8);
-    if inner_d <= 0.0 {
-        rgb = if inner_d > -0.9 {
-            lerp_rgb(rgb, [58, 128, 238], 0.55)
-        } else {
-            lerp_rgb(rgb, [46, 114, 232], 0.34)
-        };
+    // Border is painted after the fills, inside the card edge.
+    if outer_d > -CREST_BORDER {
+        rgb = CREST_BORDER_RGB;
     }
 
-    // Center rotated diamond (`|dx| + |dy| <= 7.6`) with bright rim and center pinhole
-    let manhattan = (x - cx).abs() + (y - cy).abs();
-    if manhattan <= 7.6 {
-        let facet = (((x - cx) + (y - cy)) / 15.2 + 0.5).clamp(0.0, 1.0);
-        let fill = lerp_rgb([126, 196, 255], [42, 122, 246], facet);
-        rgb = if manhattan >= 6.45 {
-            [188, 226, 255]
-        } else {
-            fill
-        };
+    // Diamond |dx| + |dy| <= r; the rim straddles the edge (perpendicular half-width rim/2).
+    let edge_dist = ((dx.abs() + dy.abs()) - CREST_DIAMOND_R) / std::f32::consts::SQRT_2;
+    if edge_dist.abs() <= CREST_DIAMOND_RIM / 2.0 {
+        rgb = CREST_DIAMOND_RIM_RGB;
+    } else if edge_dist < 0.0 {
+        rgb = CREST_DIAMOND_RGB;
     }
 
-    let center_r = (x - cx).hypot(y - cy);
-    if center_r <= 2.25 {
-        rgb = card_bg;
+    if dx.hypot(dy) <= CREST_PIN_R {
+        rgb = CREST_CARD_RGB;
     }
 
-    // Live status dot at bottom-right (`29.2, 29.2`) with dark halo ring
-    let dot_r = (x - 29.2).hypot(y - 29.2);
-    if dot_r <= 3.1 {
-        rgb = [18, 198, 130];
-    } else if dot_r <= 4.55 {
-        rgb = [14, 27, 50];
-    }
-
-    [rgb[0], rgb[1], rgb[2], 255]
+    Some(rgb)
 }
 
 fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
@@ -107,10 +130,57 @@ fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
     qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
 }
 
-fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    [
-        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).round() as u8,
-        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t).round() as u8,
-        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t).round() as u8,
-    ]
+/// Paints `src` with unmultiplied `alpha` over opaque `dst` the way egui does it:
+/// `Color32::from_rgba_unmultiplied` premultiplies in linear light, and the painter then adds
+/// `src_premultiplied + dst * (1 - a)` in sRGB space. For the light-theme inset this gives
+/// (224, 255, 255), which is what the sidebar crest shows on screen.
+fn egui_blend_over(dst: [u8; 3], src: [u8; 3], alpha: u8) -> [u8; 3] {
+    let a = alpha as f32 / 255.0;
+    let mut out = [0u8; 3];
+    for i in 0..3 {
+        let premul = linear_to_srgb(srgb_to_linear(src[i] as f32 / 255.0) * a) * 255.0;
+        out[i] = (premul.round() + dst[i] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+    }
+    out
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(l: f32) -> f32 {
+    if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn px(buf: &[u8], side: usize, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * side + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    }
+
+    #[test]
+    fn test_rendered_crest_layers_match_sidebar_layout() {
+        let side = 340; // 10 px per crest point
+        let buf = render_crest_rgba(side as u32);
+        let at = |x: f32, y: f32| px(&buf, side, (x * 10.0) as usize, (y * 10.0) as usize);
+        let rgba = |c: [u8; 3]| [c[0], c[1], c[2], 255];
+        assert_eq!(at(0.3, 0.3)[3], 0, "rounded corner is transparent");
+        assert_eq!(at(17.0, 17.0), rgba(CREST_CARD_RGB), "pinhole");
+        assert_eq!(at(17.0, 13.0), rgba(CREST_DIAMOND_RGB), "diamond fill");
+        assert_eq!(at(17.0, 0.5), rgba(CREST_BORDER_RGB), "outer border");
+        assert_eq!(at(29.8, 29.8), rgba(CREST_STATUS_RGB), "live status dot");
+        // Measured on the running app's sidebar crest (Ice-Azure Light), 2026-12-05.
+        assert_eq!(at(6.0, 17.0), [224, 255, 255, 255], "tinted inset as egui draws it");
+    }
 }

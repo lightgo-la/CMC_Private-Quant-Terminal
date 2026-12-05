@@ -436,28 +436,42 @@ pub fn apply_terminal_theme(ctx: &egui::Context, theme: TerminalTheme) {
     }));
 }
 
+/// Sidebar logo. Geometry and light-theme colours come from `crate::icon`, which also renders
+/// the window and `.exe` icons, so all three show the same crest.
 pub fn paint_brand_crest(ui: &mut Ui, status_color: Color32) {
+    use crate::icon::*;
     let pal = palette(ui);
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0_f32), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(CREST_SIZE), Sense::hover());
     let p = ui.painter();
+    let corner = |r: f32| CornerRadius::same(r.round() as u8);
 
-    p.rect_filled(rect, CornerRadius::same(10), pal.bg_card);
+    p.rect_filled(rect, corner(CREST_CORNER), pal.bg_card);
     p.rect_stroke(
         rect,
-        CornerRadius::same(10),
-        Stroke::new(1.4_f32, pal.border_strong),
+        corner(CREST_CORNER),
+        Stroke::new(CREST_BORDER, pal.border_strong),
         egui::StrokeKind::Inside,
     );
 
-    let inner = rect.shrink(3.8_f32);
+    let inner = rect.shrink(CREST_INSET);
+    let [ir, ig, ib] = CREST_INSET_RGB;
     p.rect_filled(
         inner,
-        CornerRadius::same(7),
-        Color32::from_rgba_unmultiplied(56, 128, 246, if pal.dark { 52 } else { 38 }),
+        corner(CREST_INSET_CORNER),
+        Color32::from_rgba_unmultiplied(
+            ir,
+            ig,
+            ib,
+            if pal.dark {
+                CREST_INSET_ALPHA_DARK
+            } else {
+                CREST_INSET_ALPHA_LIGHT
+            },
+        ),
     );
 
     let c = rect.center();
-    let r = 7.2_f32;
+    let r = CREST_DIAMOND_R;
     let diamond = vec![
         Pos2::new(c.x, c.y - r),
         Pos2::new(c.x + r, c.y),
@@ -467,13 +481,13 @@ pub fn paint_brand_crest(ui: &mut Ui, status_color: Color32) {
     p.add(egui::Shape::convex_polygon(
         diamond,
         pal.accent_gold_metallic,
-        Stroke::new(1.2_f32, pal.accent_gold),
+        Stroke::new(CREST_DIAMOND_RIM, pal.accent_gold),
     ));
-    p.circle_filled(c, 2.2_f32, pal.bg_card);
+    p.circle_filled(c, CREST_PIN_R, pal.bg_card);
 
-    let dot_pos = Pos2::new(rect.right() - 4.2_f32, rect.bottom() - 4.2_f32);
-    p.circle_filled(dot_pos, 4.4_f32, pal.bg_card);
-    p.circle_filled(dot_pos, 2.9_f32, status_color);
+    let dot_pos = Pos2::new(rect.right() - CREST_DOT_OFFSET, rect.bottom() - CREST_DOT_OFFSET);
+    p.circle_filled(dot_pos, CREST_DOT_HALO_R, pal.bg_card);
+    p.circle_filled(dot_pos, CREST_DOT_R, status_color);
 }
 
 pub fn card_frame() -> Frame {
@@ -1995,6 +2009,18 @@ mod tests {
         assert!((hhi_gauge_fraction(2_500.0) - 0.65).abs() < 1e-6);
         assert!((hhi_gauge_fraction(10_000.0) - 1.0).abs() < 1e-6);
         assert_eq!(hhi_gauge_fraction(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn test_app_icon_colours_match_light_palette_sidebar_crest() {
+        use crate::icon::*;
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+        let pal = palette_for(false);
+        assert_eq!(CREST_CARD_RGB, rgb(pal.bg_card));
+        assert_eq!(CREST_BORDER_RGB, rgb(pal.border_strong));
+        assert_eq!(CREST_DIAMOND_RGB, rgb(pal.accent_gold_metallic));
+        assert_eq!(CREST_DIAMOND_RIM_RGB, rgb(pal.accent_gold));
+        assert_eq!(CREST_STATUS_RGB, rgb(pal.accent_emerald));
     }
 
     #[test]

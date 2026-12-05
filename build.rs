@@ -1,4 +1,5 @@
 #[path = "src/icon.rs"]
+#[allow(dead_code)] // only the rasterizer is used here; the UI uses the rest
 mod icon;
 
 use std::env;
