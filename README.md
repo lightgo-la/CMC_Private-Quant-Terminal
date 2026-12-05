@@ -7,6 +7,8 @@ A Windows desktop app (Rust, `eframe`/`egui`, `egui_plot`) that watches live Coi
 ![Tab 01: live anomaly watchlist and synchronized charts](docs/screenshots/01_anomaly.png)
 ![Tab 02: cross-venue spread, concentration and box plot](docs/screenshots/02_liquidity.png)
 
+▶️ Watch the Demo Video: https://youtu.be/OFwaGgc__rw
+
 ## Quick start
 1. Get a CoinMarketCap API key (hackathon participants get the Startup tier; the Basic free plan also works, with slower polling).
 2. Windows 10/11: download the release `.exe`, or build it with a recent stable Rust toolchain (`cargo build --release`; tested with 1.98).
