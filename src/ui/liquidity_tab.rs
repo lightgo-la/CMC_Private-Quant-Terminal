@@ -565,10 +565,16 @@ fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport)
         .filter(|r| !r.aggregate)
         .max_by(|a, b| a.price_usd.total_cmp(&b.price_usd));
 
-    let conc_desc = match selected.hhi.grade {
-        ConcentrationGrade::Competitive => "거래소에 고르게 분산되어 있으며",
-        ConcentrationGrade::Moderate => "일부 주요 거래소에 다소 집중되어 있으며",
-        ConcentrationGrade::HighlyConcentrated => "상위 거래소 쏠림이 강해 유동성 집중 리스크가 높으며",
+    let conc_desc = if !selected.hhi.is_reliable() {
+        "집중도는 판단할 수 없으며"
+    } else {
+        match selected.hhi.grade {
+            ConcentrationGrade::Competitive => "거래소에 고르게 분산되어 있으며",
+            ConcentrationGrade::Moderate => "일부 주요 거래소에 다소 집중되어 있으며",
+            ConcentrationGrade::HighlyConcentrated => {
+                "상위 거래소 쏠림이 강해 유동성 집중 리스크가 높으며"
+            }
+        }
     };
 
     let headline = format!(
@@ -595,10 +601,7 @@ fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport)
     let coverage_note = if selected.hhi.is_reliable() {
         String::new()
     } else {
-        format!(
-            " (식별된 거래소가 전체 거래량의 {:.0}%뿐이라 집중도는 참고용입니다)",
-            selected.hhi.coverage_pct
-        )
+        format!(" (커버리지 {:.0}%)", selected.hhi.coverage_pct)
     };
     let subtext = format!(
         "식별된 {}개 마켓 중 1위({}) 점유율 {:.1}%로 {}, {}{}",
@@ -636,11 +639,15 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                         .strong()
                         .color(TEXT_SECONDARY),
                 );
-                status_pill(ui, selected.hhi.grade.label_ko(), accent);
+                if selected.hhi.is_reliable() {
+                    status_pill(ui, selected.hhi.grade.label_ko(), accent);
+                } else {
+                    status_pill(ui, "판단 불가 (커버리지 부족)", ACCENT_AMBER);
+                }
             });
             ui.label(
                 RichText::new(format!(
-                    "{:.0}점  (실질 경쟁 풀 {:.1}곳)",
+                    "{:.0}점  (식별 거래소 기준 실질 {:.1}곳)",
                     selected.hhi.hhi_10000, selected.hhi.effective_markets
                 ))
                 .monospace()
@@ -1676,13 +1683,21 @@ fn render_share_barchart_card(ui: &mut Ui, selected: &AssetLiquidityReport, plot
             status_pill(ui, "RWA", ACCENT_EMERALD);
         });
         ui.label(
-            RichText::new("상위 거래소 막대가 높을수록 단일 유동성 의존도(HHI)가 커집니다.")
-                .size(11.0_f32)
-                .color(TEXT_MUTED),
+            RichText::new(format!(
+                "식별된 거래소·풀만 표시합니다 (총 거래량의 {:.0}%). 나머지는 개별 거래소를 알 수 없는 합산 추정치입니다.",
+                selected.hhi.coverage_pct
+            ))
+            .size(11.0_f32)
+            .color(TEXT_MUTED),
         );
         ui.add_space(4.0_f32);
 
-        let top_rows = &selected.market_rows[..selected.market_rows.len().min(10)];
+        let top_rows: Vec<_> = selected
+            .market_rows
+            .iter()
+            .filter(|r| !r.aggregate)
+            .take(10)
+            .collect();
         let mut bars = Vec::with_capacity(top_rows.len());
         let mut x_names = Vec::with_capacity(top_rows.len());
 

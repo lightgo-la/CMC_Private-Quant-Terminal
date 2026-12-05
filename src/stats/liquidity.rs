@@ -347,7 +347,21 @@ pub fn analyze_asset_liquidity(
 
     let hhi_10000: f64 = rows.iter().map(|r| r.hhi_contrib_10000).sum::<f64>() + 0.0;
     let hhi_unit = hhi_10000 / 10_000.0;
-    let effective_markets = if hhi_unit > 1e-12 { 1.0 / hhi_unit } else { 0.0 };
+    // Effective number of venues among the identified ones (shares renormalised to the
+    // identified volume), so it can never exceed the venues actually observed.
+    let identified_hhi_unit: f64 = rows
+        .iter()
+        .filter(|r| !r.aggregate)
+        .map(|r| {
+            let s = r.volume_24h_usd / identified_volume.max(1e-12);
+            s * s
+        })
+        .sum();
+    let effective_markets = if identified_hhi_unit > 1e-12 {
+        1.0 / identified_hhi_unit
+    } else {
+        0.0
+    };
     let mut venue_rows = rows.iter().filter(|r| !r.aggregate);
     let top1_share_pct = venue_rows.next().map(|r| r.share_pct).unwrap_or(0.0);
     let top3_share_pct: f64 = top1_share_pct + venue_rows.take(2).map(|r| r.share_pct).sum::<f64>();
@@ -390,11 +404,8 @@ pub fn analyze_asset_liquidity(
     let deviation_bps_percentiles = compute_percentiles(&dev_bps);
 
     // A low-coverage HHI is only a loose lower bound: score it neutrally instead of as "safe".
-    let hhi_risk = if coverage_pct >= MIN_HHI_COVERAGE_PCT {
-        ((hhi_10000 - 1000.0) / 5000.0).clamp(0.0, 1.0) * 100.0
-    } else {
-        50.0
-    };
+    let hhi_reliable = coverage_pct >= MIN_HHI_COVERAGE_PCT;
+    let hhi_risk = ((hhi_10000 - 1000.0) / 5000.0).clamp(0.0, 1.0) * 100.0;
     let robust_spread_bps = if median_price > 0.0 {
         ((price_percentiles.whisker_high - price_percentiles.whisker_low) / median_price * 10_000.0)
             .max(0.0)
@@ -407,7 +418,14 @@ pub fn analyze_asset_liquidity(
     } else {
         ((8.0 - market_count as f64) / 7.0).clamp(0.0, 1.0) * 100.0
     };
-    let risk_score = (0.50 * hhi_risk + 0.35 * spread_risk + 0.15 * depth_risk).clamp(0.0, 100.0);
+    // When concentration cannot be measured (low coverage) its weight is redistributed to the
+    // measured components instead of being filled with an invented value.
+    let risk_score = if hhi_reliable {
+        0.50 * hhi_risk + 0.35 * spread_risk + 0.15 * depth_risk
+    } else {
+        0.70 * spread_risk + 0.30 * depth_risk
+    }
+    .clamp(0.0, 100.0);
 
     let risk_level = if risk_score < 25.0 {
         RiskLevel::Low
@@ -556,6 +574,7 @@ mod tests {
         assert!((rep.total_volume_24h - 16.5e9).abs() < 1.0, "total volume is conserved");
         assert!((rep.hhi.top1_share_pct - 6.0 / 16.5 * 100.0).abs() < 1e-9);
         assert_eq!(rep.market_rows.iter().filter(|r| r.aggregate).count(), 2);
+        assert!(rep.hhi.effective_markets <= rep.market_count as f64 + 1e-9);
         // Box plot / outliers only over venue prices.
         assert_eq!(rep.deviation_bps_percentiles.outliers.len(), 0);
     }
@@ -571,6 +590,19 @@ mod tests {
         assert_eq!(rep.spread.spread_bps, 0.0);
         assert!(rep.hhi.hhi_10000.is_sign_positive(), "no -0 shown in the UI");
         assert!(rep.hhi.coverage_pct.is_sign_positive());
+    }
+
+    #[test]
+    fn test_unmeasurable_concentration_does_not_inflate_risk() {
+        // Live PAXG shape: 9 tight venues hold 21% of volume, the rest is residual.
+        let mut quotes: Vec<MarketQuote> = (0..9)
+            .map(|i| venue(&format!("v{i}"), 3750.0 + i as f64 * 0.3, 7.8e6, false))
+            .collect();
+        quotes.push(venue("Other Global CEXs", 3750.0, 2.64e8, true));
+        let rep = analyze_asset_liquidity("PAXG".into(), "PAX Gold".into(), "RWA".into(), &quotes);
+        assert!(!rep.hhi.is_reliable());
+        assert!((rep.hhi.effective_markets - 9.0).abs() < 1e-6, "eff={}", rep.hhi.effective_markets);
+        assert_eq!(rep.risk_level, RiskLevel::Low, "risk={}", rep.risk_score);
     }
 
     #[test]
