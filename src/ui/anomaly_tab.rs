@@ -7,6 +7,7 @@ use crate::stats::liquidity::AssetLiquidityReport;
 use crate::stats::online::{
     AssetAnomalyTracker, MarketBreadthSummary, SignalRegime, TickMetricPoint,
 };
+use crate::ui::theme::{legend_headroom_x, PLOT_LEGEND_RESERVE_PX};
 use crate::ui::theme::{
     accent_bar, alert_drawer_frame_in, breadth_bar, card_frame_in, channel_toggle_chip,
     dual_signal_meter, ensure_room_in_row, gold_action_button, insight_banner, kpi_card,
@@ -412,6 +413,14 @@ fn recent_anomalies<'a>(
         })
         .take(limit)
         .collect()
+}
+
+/// First and last tick index in a tracker's chart history (`(0, 0)` when empty).
+fn tick_span(tr: &AssetAnomalyTracker) -> (f64, f64) {
+    match (tr.plot_history.front(), tr.plot_history.back()) {
+        (Some(a), Some(b)) => (a.tick_index as f64, b.tick_index as f64),
+        _ => (0.0, 0.0),
+    }
 }
 
 fn render_briefing_banner(
@@ -3039,17 +3048,21 @@ fn render_price_band_and_pins_plot(
 
     let time_map_axis = build_tick_time_lookup(tr);
     let time_map_hover = time_map_axis.clone();
+    let (first_tick, last_tick) = tick_span(tr);
+    let legend_room_x =
+        legend_headroom_x(first_tick, last_tick, ui.available_width(), PLOT_LEGEND_RESERVE_PX);
 
     Plot::new("price_band_and_pins_plot")
         .height(height)
         .legend(Legend::default())
+        .include_x(legend_room_x)
         .link_axis(link_id, [true, false])
         .link_cursor(link_id, [true, false])
         .y_axis_label("Price (USD)")
         .x_axis_label("Time (UTC · Tick)")
         .x_axis_formatter(move |mark, _range| {
             let tick = mark.value.round() as i64;
-            if (mark.value - tick as f64).abs() < 0.01 {
+            if (mark.value - tick as f64).abs() < 0.01 && tick as f64 <= last_tick {
                 if let Some(hms) = time_map_axis.get(&tick) {
                     return format!("{hms}\n(#{tick})");
                 }
@@ -3215,17 +3228,21 @@ fn render_zscore_plot(
 
     let time_map_axis = build_tick_time_lookup(tr);
     let time_map_hover = time_map_axis.clone();
+    let (first_tick, last_tick) = tick_span(tr);
+    let legend_room_x =
+        legend_headroom_x(first_tick, last_tick, ui.available_width(), PLOT_LEGEND_RESERVE_PX);
 
     Plot::new("zscore_series_plot")
         .height(height)
         .legend(Legend::default())
+        .include_x(legend_room_x)
         .link_axis(link_id, [true, false])
         .link_cursor(link_id, [true, false])
         .y_axis_label("Z-Score (σ)")
         .x_axis_label("Time (UTC · Tick)")
         .x_axis_formatter(move |mark, _range| {
             let tick = mark.value.round() as i64;
-            if (mark.value - tick as f64).abs() < 0.01 {
+            if (mark.value - tick as f64).abs() < 0.01 && tick as f64 <= last_tick {
                 if let Some(hms) = time_map_axis.get(&tick) {
                     return format!("{hms}\n(#{tick})");
                 }
@@ -3355,17 +3372,21 @@ fn render_volume_band_plot(
 
     let time_map_axis = build_tick_time_lookup(tr);
     let time_map_hover = time_map_axis.clone();
+    let (first_tick, last_tick) = tick_span(tr);
+    let legend_room_x =
+        legend_headroom_x(first_tick, last_tick, ui.available_width(), PLOT_LEGEND_RESERVE_PX);
 
     Plot::new("volume_band_series_plot")
         .height(height)
         .legend(Legend::default())
+        .include_x(legend_room_x)
         .link_axis(link_id, [true, false])
         .link_cursor(link_id, [true, false])
         .y_axis_label("Volume ($M)")
         .x_axis_label("Time (UTC · Tick)")
         .x_axis_formatter(move |mark, _range| {
             let tick = mark.value.round() as i64;
-            if (mark.value - tick as f64).abs() < 0.01 {
+            if (mark.value - tick as f64).abs() < 0.01 && tick as f64 <= last_tick {
                 if let Some(hms) = time_map_axis.get(&tick) {
                     return format!("{hms}\n(#{tick})");
                 }

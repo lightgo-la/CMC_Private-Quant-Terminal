@@ -606,6 +606,22 @@ pub fn remaining_row_width(ui: &Ui) -> f32 {
 }
 
 /// Width of `text` in the proportional font at `size`.
+/// Screen width reserved for an `egui_plot` legend in the top-right corner.
+pub const PLOT_LEGEND_RESERVE_PX: f32 = 210.0;
+
+/// Right-hand x bound that leaves an empty strip of about `legend_px` on the right of a plot
+/// whose data spans `min_x..=max_x` and that is `plot_width_px` wide, so the legend no longer
+/// covers the newest samples or the last categories. Pass it to `Plot::include_x`.
+pub fn legend_headroom_x(min_x: f64, max_x: f64, plot_width_px: f32, legend_px: f32) -> f64 {
+    let span = (max_x - min_x).abs().max(1.0);
+    let frac = if plot_width_px.is_finite() && plot_width_px > 0.0 {
+        (legend_px / plot_width_px).clamp(0.0, 0.45) as f64
+    } else {
+        0.0
+    };
+    max_x + span * frac / (1.0 - frac)
+}
+
 pub fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
     ui.fonts(|f| {
         f.layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE)
@@ -2009,6 +2025,20 @@ mod tests {
         assert!((hhi_gauge_fraction(2_500.0) - 0.65).abs() < 1e-6);
         assert!((hhi_gauge_fraction(10_000.0) - 1.0).abs() < 1e-6);
         assert_eq!(hhi_gauge_fraction(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn test_legend_headroom_reserves_the_legend_share_of_the_width() {
+        // 1000 px plot, 210 px legend: data must end at 79 % of the visible span.
+        let right = legend_headroom_x(0.0, 100.0, 1000.0, PLOT_LEGEND_RESERVE_PX);
+        let data_share = 100.0 / right;
+        assert!((data_share - 0.79).abs() < 1e-6, "{data_share}");
+        // Very narrow plots keep at least 55 % for data.
+        let narrow = legend_headroom_x(0.0, 10.0, 200.0, PLOT_LEGEND_RESERVE_PX);
+        assert!((10.0 / narrow - 0.55).abs() < 1e-6);
+        // Degenerate width or a single point never produce NaN or shrink the range.
+        assert_eq!(legend_headroom_x(5.0, 5.0, 0.0, PLOT_LEGEND_RESERVE_PX), 5.0);
+        assert!(legend_headroom_x(5.0, 5.0, 800.0, PLOT_LEGEND_RESERVE_PX) > 5.0);
     }
 
     #[test]

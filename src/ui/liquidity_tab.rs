@@ -1,6 +1,7 @@
 use crate::alerts::{AlertChannelsConfig, ConditionJoinMode, LiquidityAlertRule};
 use crate::stats::liquidity::{AssetLiquidityReport, ConcentrationGrade, MarketType, RiskLevel};
 use crate::stats::online::AssetAnomalyTracker;
+use crate::ui::theme::{legend_headroom_x, PLOT_LEGEND_RESERVE_PX};
 use crate::ui::theme::{
     accent_bar, alert_drawer_frame_in, card_frame_in, channel_toggle_chip, delta_pill,
     ensure_room_in_row, fitted_label, gold_action_button, hhi_gauge, insight_banner,
@@ -1400,9 +1401,17 @@ fn render_deviation_boxplot_with_venues(
     let meta_hover = venue_meta;
     let idxs_click = filtered_idxs.to_vec();
 
+    let legend_room_x = legend_headroom_x(
+        0.5,
+        labels_axis.len() as f64 + 0.5,
+        ui.available_width(),
+        PLOT_LEGEND_RESERVE_PX,
+    );
     let plot_resp = Plot::new("rwa_deviation_boxplot")
         .height(plot_height)
         .legend(Legend::default())
+        .include_x(0.5)
+        .include_x(legend_room_x)
         .y_axis_label("Deviation vs VWAP (bps)")
         .x_axis_formatter(move |mark, _range| {
             let slot = mark.value.round() as isize - 1;
@@ -1555,9 +1564,17 @@ fn render_multi_exchange_grouped_bps_chart(
     }
 
     let idxs_click = filtered_idxs.to_vec();
+    let legend_room_x = legend_headroom_x(
+        0.5,
+        labels.len() as f64 + 0.5,
+        ui.available_width(),
+        PLOT_LEGEND_RESERVE_PX,
+    );
     let plot_resp = Plot::new("multi_exchange_grouped_bps_plot")
         .height(plot_height)
         .legend(Legend::default())
+        .include_x(0.5)
+        .include_x(legend_room_x)
         .y_axis_label("Deviation vs VWAP (bps)")
         .x_axis_formatter(move |mark, _range| {
             let slot = mark.value.round() as isize - 1;
@@ -1987,6 +2004,20 @@ fn render_share_barchart_card(ui: &mut Ui, selected: &AssetLiquidityReport, plot
             x_names.push(row.exchange.clone());
         }
 
+        let max_share = top_rows.iter().map(|r| r.share_pct).fold(0.0_f64, f64::max);
+        let label_gap = (max_share * 0.03).max(0.2);
+        let bar_labels: Vec<(f64, f64, String)> = top_rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                (
+                    (i + 1) as f64,
+                    r.share_pct + label_gap,
+                    format!("{}\n{:.1}%", abbreviate_venue_label(&r.exchange, 10), r.share_pct),
+                )
+            })
+            .collect();
+        let bar_label_top = max_share * 1.22 + label_gap;
         let names_for_axis = x_names;
         Plot::new("venue_share_barchart")
             .height(plot_height)
@@ -2003,8 +2034,17 @@ fn render_share_barchart_card(ui: &mut Ui, selected: &AssetLiquidityReport, plot
                     String::new()
                 }
             })
+            .include_y(0.0)
+            .include_y(bar_label_top)
             .show(ui, |plot_ui| {
                 plot_ui.bar_chart(BarChart::new(bars).name("Venue Share (%)"));
+                for (x, y, label) in bar_labels {
+                    plot_ui.text(
+                        Text::new(PlotPoint::new(x, y), label)
+                            .color(pal.text_secondary)
+                            .anchor(egui::Align2::CENTER_BOTTOM),
+                    );
+                }
             });
     });
 }
