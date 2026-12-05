@@ -205,6 +205,17 @@ impl CmcApiClient {
         &self,
         limit: usize,
     ) -> Result<(Vec<MarketTick>, LiveFetchDiagnostics), String> {
+        self.fetch_latest_ticks_with_extras(limit, &[]).await
+    }
+
+    /// Top-`limit` listings plus the user's extra watchlist symbols (one
+    /// `/v1/cryptocurrency/quotes/latest` call, 1 credit per 100 symbols, unknown symbols skipped)
+    /// plus the tracked DEX pools. Extra symbols already in the listings are not duplicated.
+    pub async fn fetch_latest_ticks_with_extras(
+        &self,
+        limit: usize,
+        extra_symbols: &[String],
+    ) -> Result<(Vec<MarketTick>, LiveFetchDiagnostics), String> {
         if !self.has_key() {
             return Err("CMC API key is empty.".into());
         }
@@ -215,10 +226,18 @@ impl CmcApiClient {
             "{CMC_BASE_URL}/v1/cryptocurrency/listings/latest?limit={limit}&convert=USD"
         );
 
-        let (spot_res, eth_dex_res, sol_dex_res) = tokio::join!(
+        let extras_url = extra_quotes_url(extra_symbols);
+        let extras_fut = async {
+            match &extras_url {
+                Some(url) => Some(self.get_cmc_json_with_retry(url, "CMC Watchlist").await),
+                None => None,
+            }
+        };
+        let (spot_res, eth_dex_res, sol_dex_res, extras_res) = tokio::join!(
             self.get_cmc_json_with_retry(&spot_url, "CMC Spot"),
             self.fetch_dex_pools("uniswap-v3", "ethereum"),
             self.fetch_dex_pools("raydium", "solana"),
+            extras_fut,
         );
 
         let body = spot_res?;
@@ -226,53 +245,25 @@ impl CmcApiClient {
         let mut partial_warnings = Vec::new();
 
         if let Some(arr) = body.get("data").and_then(Value::as_array) {
-            for item in arr {
-                let symbol = item
-                    .get("symbol")
-                    .and_then(Value::as_str)
-                    .unwrap_or("UNKNOWN")
-                    .to_string();
-                let name = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&symbol)
-                    .to_string();
-                let usd = item.pointer("/quote/USD");
-                let price = usd
-                    .and_then(|q| q.get("price"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let vol = usd
-                    .and_then(|q| q.get("volume_24h"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let chg_1h = usd
-                    .and_then(|q| q.get("percent_change_1h"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let chg_24h = usd
-                    .and_then(|q| q.get("percent_change_24h"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let updated_at = usd
-                    .and_then(|q| q.get("last_updated"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-
-                if price.is_finite() && price > 0.0 && vol.is_finite() && vol > 0.0 {
-                    ticks.push(MarketTick {
-                        symbol,
-                        name,
-                        source: "CMC Spot".into(),
-                        price_usd: price,
-                        volume_24h_usd: vol,
-                        percent_change_1h: chg_1h,
-                        percent_change_24h: chg_24h,
-                        timestamp_utc: now.clone(),
-                        upstream_updated_at: updated_at,
-                    });
+            ticks.extend(arr.iter().filter_map(|item| spot_tick_from_cmc_item(item, &now)));
+        }
+        match extras_res {
+            Some(Ok(extra_body)) => {
+                let extra_ticks: Vec<MarketTick> = quotes_latest_items(&extra_body)
+                    .into_iter()
+                    .filter_map(|item| spot_tick_from_cmc_item(item, &now))
+                    .collect();
+                let missing = missing_watch_symbols(extra_symbols, &extra_ticks);
+                if !missing.is_empty() {
+                    partial_warnings.push(format!(
+                        "Watchlist: no CMC quote for {}",
+                        missing.join(", ")
+                    ));
                 }
+                merge_extra_ticks(&mut ticks, extra_ticks);
             }
+            Some(Err(err)) => partial_warnings.push(format!("Watchlist: {err}")),
+            None => {}
         }
 
         for (label, dex_res) in [("Ethereum DEX", eth_dex_res), ("Solana DEX", sol_dex_res)] {
@@ -570,6 +561,110 @@ impl CmcApiClient {
                     credits_used: self.credits_used(),
                 },
             ))
+        }
+    }
+}
+
+/// Most extra watchlist symbols accepted (one quotes call covers 100 per credit; the tracker
+/// cap of 64 is the real limit).
+pub const MAX_EXTRA_WATCH_SYMBOLS: usize = 20;
+
+/// Parses the user's comma/space separated watchlist ("paxg, xaut ONDO") into upper-case CMC
+/// symbols: ASCII letters/digits only, 1-12 characters, de-duplicated, at most
+/// `MAX_EXTRA_WATCH_SYMBOLS`.
+pub fn normalize_watch_symbols(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tok in raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+        let sym: String = tok
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if sym.is_empty() || sym.len() > 12 || out.contains(&sym) {
+            continue;
+        }
+        out.push(sym);
+        if out.len() >= MAX_EXTRA_WATCH_SYMBOLS {
+            break;
+        }
+    }
+    out
+}
+
+/// `quotes/latest` URL for the extra symbols (`None` when there are none). `skip_invalid`
+/// keeps one unknown ticker from failing the whole request.
+fn extra_quotes_url(symbols: &[String]) -> Option<String> {
+    (!symbols.is_empty()).then(|| {
+        format!(
+            "{CMC_BASE_URL}/v1/cryptocurrency/quotes/latest?symbol={}&convert=USD&skip_invalid=true",
+            symbols.join(",")
+        )
+    })
+}
+
+/// Coin objects of a `quotes/latest` response. v1 keys `data` by symbol with one object each;
+/// some symbols (and v2) map to an array of coins sharing the ticker, in which case the first
+/// (CMC lists the highest-ranked first) is used.
+fn quotes_latest_items(body: &Value) -> Vec<&Value> {
+    let Some(map) = body.get("data").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    map.values()
+        .filter_map(|v| match v {
+            Value::Array(a) => a.first(),
+            Value::Object(_) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One CMC spot coin (`listings/latest` or `quotes/latest` item) as a tick; `None` without a
+/// positive price and 24h volume.
+fn spot_tick_from_cmc_item(item: &Value, now: &str) -> Option<MarketTick> {
+    let symbol = item.get("symbol").and_then(Value::as_str).unwrap_or("UNKNOWN").to_string();
+    let name = item.get("name").and_then(Value::as_str).unwrap_or(&symbol).to_string();
+    let usd = item.pointer("/quote/USD");
+    let num = |k: &str| usd.and_then(|q| q.get(k)).and_then(Value::as_f64).unwrap_or(0.0);
+    let price = num("price");
+    let vol = num("volume_24h");
+    if !(price.is_finite() && price > 0.0 && vol.is_finite() && vol > 0.0) {
+        return None;
+    }
+    Some(MarketTick {
+        symbol,
+        name,
+        source: "CMC Spot".into(),
+        price_usd: price,
+        volume_24h_usd: vol,
+        percent_change_1h: num("percent_change_1h"),
+        percent_change_24h: num("percent_change_24h"),
+        timestamp_utc: now.to_string(),
+        upstream_updated_at: usd
+            .and_then(|q| q.get("last_updated"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// Requested symbols with no returned coin. CMC symbols are not always upper case (Tether Gold
+/// is `XAUt`), so the comparison ignores case.
+fn missing_watch_symbols<'a>(requested: &'a [String], got: &[MarketTick]) -> Vec<&'a str> {
+    requested
+        .iter()
+        .map(String::as_str)
+        .filter(|r| !got.iter().any(|t| t.symbol.eq_ignore_ascii_case(r)))
+        .collect()
+}
+
+/// Appends watchlist ticks whose symbol is not already present as a CMC spot tick.
+fn merge_extra_ticks(ticks: &mut Vec<MarketTick>, extras: Vec<MarketTick>) {
+    for t in extras {
+        let dup = ticks
+            .iter()
+            .any(|x| x.source == "CMC Spot" && x.symbol.eq_ignore_ascii_case(&t.symbol));
+        if !dup {
+            ticks.push(t);
         }
     }
 }
@@ -1202,6 +1297,82 @@ mod tests {
         assert!((b.volume_24h_usd - 997_000.0).abs() < 1e-6);
         assert_eq!(k.price_usd, 2642.05, "USD books are untouched");
         assert!(!b.aggregate);
+    }
+
+    #[test]
+    fn test_normalize_watch_symbols() {
+        assert_eq!(
+            normalize_watch_symbols(" paxg, XAUT;ondo  btc,paxg ,, $wif, TOOLONGSYMBOL123 "),
+            vec!["PAXG", "XAUT", "ONDO", "BTC", "WIF"]
+        );
+        let many: String = (0..40).map(|i| format!("S{i},")).collect();
+        assert_eq!(normalize_watch_symbols(&many).len(), MAX_EXTRA_WATCH_SYMBOLS);
+        assert!(normalize_watch_symbols("").is_empty());
+        assert_eq!(extra_quotes_url(&[]), None);
+        let url = extra_quotes_url(&["PAXG".into(), "ONDO".into()]).unwrap();
+        assert!(url.ends_with("quotes/latest?symbol=PAXG,ONDO&convert=USD&skip_invalid=true"), "{url}");
+    }
+
+    #[test]
+    fn test_quotes_latest_items_handles_object_and_array_forms() {
+        let body = serde_json::json!({
+            "status": {"error_code": 0, "credit_count": 1},
+            "data": {
+                "PAXG": {"symbol": "PAXG", "name": "PAX Gold",
+                         "quote": {"USD": {"price": 3743.85, "volume_24h": 3.49e8,
+                                           "percent_change_1h": -0.11, "percent_change_24h": 2.68,
+                                           "last_updated": "2026-12-05T13:31:05.000Z"}}},
+                "ONDO": [{"symbol": "ONDO", "name": "Ondo",
+                          "quote": {"USD": {"price": 0.9, "volume_24h": 2.3e8}}},
+                         {"symbol": "ONDO", "name": "Other Ondo",
+                          "quote": {"USD": {"price": 0.001, "volume_24h": 10.0}}}],
+                "DEAD": {"symbol": "DEAD", "name": "No volume",
+                         "quote": {"USD": {"price": 1.0, "volume_24h": 0.0}}}
+            }
+        });
+        let ticks: Vec<MarketTick> = quotes_latest_items(&body)
+            .into_iter()
+            .filter_map(|i| spot_tick_from_cmc_item(i, "2026-12-05T13:31:10Z"))
+            .collect();
+        let mut syms: Vec<&str> = ticks.iter().map(|t| t.symbol.as_str()).collect();
+        syms.sort();
+        assert_eq!(syms, vec!["ONDO", "PAXG"]);
+        let ondo = ticks.iter().find(|t| t.symbol == "ONDO").unwrap();
+        assert_eq!(ondo.name, "Ondo", "first coin of a shared ticker");
+        let paxg = ticks.iter().find(|t| t.symbol == "PAXG").unwrap();
+        assert_eq!(paxg.percent_change_24h, 2.68, "spot percent fields are already percent");
+        assert_eq!(paxg.upstream_updated_at.as_deref(), Some("2026-12-05T13:31:05.000Z"));
+    }
+
+    #[test]
+    fn test_missing_watch_symbols_ignores_cmc_symbol_case() {
+        let body = serde_json::json!({"data": {"XAUT": {"symbol": "XAUt", "name": "Tether Gold",
+            "quote": {"USD": {"price": 3740.0, "volume_24h": 3.8e8}}}}});
+        let got: Vec<MarketTick> = quotes_latest_items(&body)
+            .into_iter()
+            .filter_map(|i| spot_tick_from_cmc_item(i, "t"))
+            .collect();
+        let req = vec!["XAUT".to_string(), "NOTACOINZZ".to_string()];
+        assert_eq!(missing_watch_symbols(&req, &got), vec!["NOTACOINZZ"]);
+    }
+
+    #[test]
+    fn test_merge_extra_ticks_skips_symbols_already_listed() {
+        let mk = |sym: &str, src: &str| MarketTick {
+            symbol: sym.into(),
+            name: sym.into(),
+            source: src.into(),
+            price_usd: 1.0,
+            volume_24h_usd: 1.0,
+            percent_change_1h: 0.0,
+            percent_change_24h: 0.0,
+            timestamp_utc: String::new(),
+            upstream_updated_at: None,
+        };
+        let mut ticks = vec![mk("BTC", "CMC Spot"), mk("PAXG/USDC [ab12]", "DEX uniswap-v3 · ethereum")];
+        merge_extra_ticks(&mut ticks, vec![mk("btc", "CMC Spot"), mk("PAXG", "CMC Spot")]);
+        let syms: Vec<&str> = ticks.iter().map(|t| t.symbol.as_str()).collect();
+        assert_eq!(syms, vec!["BTC", "PAXG/USDC [ab12]", "PAXG"]);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::data::cmc_client::normalize_watch_symbols;
 use crate::alerts::{
     AlertChannelsConfig, AlertDeliveryRecord, ChannelKind, CustomAlertRule, WhatsAppProvider,
 };
@@ -36,6 +37,8 @@ pub struct HubViewContext<'a> {
     pub liquidity_interval_secs: &'a mut f32,
     /// Liquidity auto-refresh runs only while the liquidity alert rule is enabled.
     pub liquidity_auto_refresh: bool,
+    /// Extra Tab 01 watchlist symbols, as typed.
+    pub extra_watch_symbols: &'a mut String,
     pub budget: BudgetPlan,
     pub custom_rules: &'a mut Vec<CustomAlertRule>,
     pub trackers: &'a [AssetAnomalyTracker],
@@ -64,6 +67,7 @@ pub struct McpSettingsActions {
     pub new_toast: Option<ToastNotice>,
     pub custom_rules_changed: bool,
     pub touched_custom_rule_ids: Vec<u64>,
+    pub watchlist_changed: bool,
 }
 
 pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSettingsActions {
@@ -163,6 +167,7 @@ pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSetti
                 poll_interval_secs: ctx.poll_interval_secs,
                 liquidity_interval_secs: ctx.liquidity_interval_secs,
                 liquidity_auto_refresh: ctx.liquidity_auto_refresh,
+                extra_watch_symbols: ctx.extra_watch_symbols,
                 budget: ctx.budget,
                 mcp_port: ctx.mcp_port,
                 sqlite_db_label: ctx.sqlite_db_label,
@@ -517,6 +522,7 @@ struct CmcCardInput<'a> {
     poll_interval_secs: &'a mut f32,
     liquidity_interval_secs: &'a mut f32,
     liquidity_auto_refresh: bool,
+    extra_watch_symbols: &'a mut String,
     budget: BudgetPlan,
     mcp_port: u16,
     sqlite_db_label: &'a str,
@@ -587,6 +593,42 @@ fn render_cmc_api_and_mcp_card(
                 actions.reconnect_api = true;
             }
         });
+
+        ui.add_space(4.0_f32);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Extra watchlist symbols:")
+                    .size(11.5_f32)
+                    .color(pal.text_secondary),
+            )
+            .on_hover_text(
+                "Coins to watch in Tab 01 besides the top 14 by market cap, e.g. PAXG, XAUT, ONDO. \
+                 Fetched in one /v1/cryptocurrency/quotes/latest call per poll (1 credit per 100 \
+                 symbols); unknown symbols are skipped and listed in the status line.",
+            );
+            let resp = ui.add(
+                egui::TextEdit::singleline(input.extra_watch_symbols)
+                    .desired_width((ui.available_width() - buttons_room(ui, &["Apply"])).max(120.0_f32))
+                    .hint_text("e.g. PAXG, XAUT, ONDO"),
+            );
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if enter
+                || ui
+                    .button("Apply")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+            {
+                actions.watchlist_changed = true;
+            }
+        });
+        let parsed = normalize_watch_symbols(input.extra_watch_symbols);
+        if !parsed.is_empty() {
+            ui.label(
+                RichText::new(format!("Watching extra: {}", parsed.join(" · ")))
+                    .size(10.5_f32)
+                    .color(pal.text_muted),
+            );
+        }
 
         if let Some(info) = input.key_info {
             let used_frac = if info.credit_limit_monthly > 0 {

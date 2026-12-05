@@ -45,6 +45,7 @@ A Windows desktop app (Rust, `eframe`/`egui`, `egui_plot`) that watches live Coi
   - **Gap Discontinuity Detection**: If a sample gap exceeds 5× the usual cadence (minimum 180s) due to pausing, minimizing, or restarting, return/change Z-scores are skipped for that sample so multi-hour moves are not misread against 1-minute volatility.
   - **Winsorized Baseline Updates (±3.8σ)** prevent one-off spikes from polluting baselines, while 5 consecutive breaches in the same direction trigger a regime re-anchoring at the new level (preventing perpetual false alarms).
   - Long-run cumulative baselines apply exponential forgetting after 1,440 samples (~1 day at 60s cadence).
+- **Your own watchlist**: type extra CMC symbols in Tab 03 (`Extra watchlist symbols`, e.g. `PAXG, XAUT, ONDO`); they are polled with the top 14 by market cap and can be used in custom alert rules.
 - **Inline Anomaly Alert Builder**: Trigger scope (`All` / `Volume Only` / `Price Only` / `Both Spike`), minimum `|Z|`, minimum volume ratio, symbol filter, and cooldown.
 
 ### 02 Cross-Venue Liquidity & Multi-Dimensional Box Plot
@@ -80,11 +81,12 @@ All CMC calls go through `CmcApiClient` in [`src/data/cmc_client.rs`](src/data/c
 |---|---|---|---|
 | `GET /v1/key/info` | Monthly credit limit, credits left, reset time → polling interval stretch and reserve stop ([`credit_budget.rs`](src/data/credit_budget.rs)) | `fetch_key_info` | 0 |
 | `GET /v1/cryptocurrency/listings/latest?limit=N&convert=USD` | Watchlist spot prices, 24h volume and 1h/24h change for the anomaly engine (Tab 01) | `fetch_latest_ticks_with_diagnostics` | 1 |
+| `GET /v1/cryptocurrency/quotes/latest?symbol=<your list>&convert=USD&skip_invalid=true` | Extra watchlist symbols you type in Tab 03 (e.g. `PAXG, XAUT, ONDO`), tracked in Tab 01 next to the top 14; unknown symbols are skipped and reported | `fetch_latest_ticks_with_extras` | 1 per 100 symbols |
 | `GET /v1/cryptocurrency/quotes/latest?symbol=PAXG,XAUT,ONDO,USDY,ETH,BTC,SOL,USDC,USDT&convert=USD` | Reference price and total volume per asset for the liquidity tab; USDT row is the USDT→USD conversion rate | `fetch_live_liquidity_with_diagnostics` | 1 |
 | `GET /v4/dex/spot-pairs/latest?dex_slug=…&network_slug=…` | DEX pools on Uniswap v3 (Ethereum, Arbitrum) and Raydium (Solana): DEX anomaly rows and on-chain venues | `fetch_dex_pools` | 1 per call |
 | `GET /v4/dex/spot-pairs/latest?dex_slug=uniswap-v3&network_slug=ethereum&base_asset_symbol=PAXG` (and `ONDO`) | Targeted RWA pools for the cross-venue comparison | `fetch_targeted_asset_dex_pools` | 1 per call |
 
-One anomaly poll costs about 3 credits (listings + 2 DEX calls) and one liquidity refresh about 6 (quotes + 5 DEX calls). CEX books from Binance, Bybit, OKX, Kraken and Bitfinex come from their own public APIs (no CMC credits) and are compared against the CMC reference price.
+One anomaly poll costs about 3 credits (listings + 2 DEX calls; 4 with a watchlist) and one liquidity refresh about 6 (quotes + 5 DEX calls). CEX books from Binance, Bybit, OKX, Kraken and Bitfinex come from their own public APIs (no CMC credits) and are compared against the CMC reference price.
 
 ### Live-call evidence
 Captured on 2026-12-05 with a real key (the key itself is not in the repository or in these files):

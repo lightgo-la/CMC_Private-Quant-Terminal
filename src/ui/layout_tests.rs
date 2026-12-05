@@ -414,6 +414,8 @@ fn alert_hub_tab_fits_every_window_width() {
         rules[1].metric = crate::alerts::CustomMetric::ChangeFromReferencePct;
         let mut channels = AlertChannelsConfig::default();
         let bind = BridgeBindState::Listening;
+        // A long watchlist exercises the wrapping of the extra-symbols row.
+        let mut extras = "PAXG, XAUT, ONDO, USDY, LINK, AAVE, UNI, ARB, OP, TIA".to_string();
         let m = measure(w, 900.0, |ui| {
             render_mcp_settings_tab(
                 ui,
@@ -426,6 +428,7 @@ fn alert_hub_tab_fits_every_window_width() {
                     poll_interval_secs: &mut poll,
                     liquidity_interval_secs: &mut liq,
                     liquidity_auto_refresh: false,
+                    extra_watch_symbols: &mut extras,
                     budget: BudgetPlan::unbudgeted(300.0, None),
                     custom_rules: &mut rules,
                     trackers: &trackers,

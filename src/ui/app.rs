@@ -3,6 +3,7 @@ use crate::alerts::{
     AlertChannelsConfig, AlertCooldownRegistry, AlertDeliveryRecord, AlertPayload,
     AnomalyAlertRule, ChannelKind, CustomAlertRule, CustomRuleState, LiquidityAlertRule,
 };
+use crate::data::cmc_client::normalize_watch_symbols;
 use crate::data::credit_budget::{self, BudgetInput, BudgetPlan};
 use crate::data::cmc_client::{
     build_shared_http_client, load_api_key_from_env_or_dotenv, CmcApiClient, LiveFetchDiagnostics,
@@ -87,6 +88,8 @@ struct TerminalSettings {
     boxplot_mode: BoxPlotViewMode,
     compared_liquidity_assets: Vec<String>,
     full_width_liquidity_chart: bool,
+    /// Extra CMC symbols for the Tab 01 watchlist, as typed ("PAXG, XAUT, ONDO").
+    extra_watch_symbols: String,
     anomaly_alert_rule: AnomalyAlertRule,
     liquidity_alert_rule: LiquidityAlertRule,
     alert_channels: AlertChannelsConfig,
@@ -109,6 +112,7 @@ impl Default for TerminalSettings {
             boxplot_mode: BoxPlotViewMode::AllAssetsDeviationBps,
             compared_liquidity_assets: Vec::new(),
             full_width_liquidity_chart: false,
+            extra_watch_symbols: String::new(),
             anomaly_alert_rule: AnomalyAlertRule::default(),
             liquidity_alert_rule: LiquidityAlertRule::default(),
             alert_channels: AlertChannelsConfig::default(),
@@ -194,6 +198,8 @@ pub struct CmcQuantApp {
     boxplot_mode: BoxPlotViewMode,
     compared_liquidity_assets: Vec<String>,
     full_width_liquidity_chart: bool,
+    /// Extra CMC symbols for the Tab 01 watchlist, as typed ("PAXG, XAUT, ONDO").
+    extra_watch_symbols: String,
     liquidity_sort: LiquiditySortState,
     show_liquidity_alert_drawer: bool,
 
@@ -347,6 +353,7 @@ impl CmcQuantApp {
             boxplot_mode: saved.boxplot_mode,
             compared_liquidity_assets: saved.compared_liquidity_assets,
             full_width_liquidity_chart: saved.full_width_liquidity_chart,
+            extra_watch_symbols: saved.extra_watch_symbols,
             liquidity_sort: LiquiditySortState::default(),
             show_liquidity_alert_drawer: false,
             anomaly_alert_rule: saved.anomaly_alert_rule,
@@ -428,6 +435,7 @@ impl CmcQuantApp {
             boxplot_mode: self.boxplot_mode,
             compared_liquidity_assets: self.compared_liquidity_assets.clone(),
             full_width_liquidity_chart: self.full_width_liquidity_chart,
+            extra_watch_symbols: self.extra_watch_symbols.clone(),
             anomaly_alert_rule: self.anomaly_alert_rule.clone(),
             liquidity_alert_rule: self.liquidity_alert_rule.clone(),
             alert_channels: self.alert_channels.clone(),
@@ -979,8 +987,9 @@ impl CmcQuantApp {
         let epoch = self.request_epoch;
         let client = CmcApiClient::with_client(self.http_client.clone(), self.api_key.clone());
         let tx = self.tx.clone();
+        let extras = normalize_watch_symbols(&self.extra_watch_symbols);
         self.rt.spawn(async move {
-            let result = client.fetch_latest_ticks_with_diagnostics(14).await;
+            let result = client.fetch_latest_ticks_with_extras(14, &extras).await;
             let _ = tx.send(AsyncResult::LiveTicks { epoch, result });
         });
     }
@@ -2145,6 +2154,7 @@ impl eframe::App for CmcQuantApp {
                             poll_interval_secs: &mut self.poll_interval_secs,
                             liquidity_interval_secs: &mut self.liquidity_interval_secs,
                             liquidity_auto_refresh: self.liquidity_alert_rule.enabled,
+                            extra_watch_symbols: &mut self.extra_watch_symbols,
                             budget,
                             custom_rules: &mut self.custom_alert_rules,
                             trackers: &self.trackers,
@@ -2165,6 +2175,21 @@ impl eframe::App for CmcQuantApp {
                     }
                     if actions.poll_interval_changed || actions.custom_rules_changed {
                         settings_dirty = true;
+                    }
+                    if actions.watchlist_changed {
+                        settings_dirty = true;
+                        let n = normalize_watch_symbols(&self.extra_watch_symbols).len();
+                        self.toast = Some(ToastNotice::new(
+                            if n == 0 {
+                                "Watchlist extras cleared.".to_string()
+                            } else {
+                                format!("Watching {n} extra symbol(s) from the next poll.")
+                            },
+                            ToastKind::Info,
+                        ));
+                        if has_key && !self.in_flight_ticks {
+                            self.trigger_tick_poll();
+                        }
                     }
                     for id in &actions.touched_custom_rule_ids {
                         self.custom_rule_state.forget_rule(*id);
