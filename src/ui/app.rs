@@ -1353,14 +1353,20 @@ impl CmcQuantApp {
                 }
 
                 ui.add_space(5.0_f32);
-                let risk_badge =
-                    (high_risk_assets > 0).then(|| format!("Risk {high_risk_assets}"));
+                // Count only, like the 01 badge: "Risk N" did not fit beside the title on the
+                // active (wider-bordered) card and was cut to "Risk...". The subtitle says what it counts.
+                let risk_badge = (high_risk_assets > 0).then(|| format!("{high_risk_assets}"));
+                let liq_subtitle = if high_risk_assets > 0 {
+                    format!("Venues · HHI · {high_risk_assets} high-risk")
+                } else {
+                    "Venues · HHI · Spread".to_string()
+                };
                 if nav_item(
                     ui,
                     self.active_tab == ActiveTab::LiquidityBoxPlot,
                     "02",
                     "Liquidity · Box Plot",
-                    "Venues · HHI · Basis",
+                    &liq_subtitle,
                     risk_badge.as_deref(),
                     pal.accent_amber,
                 ) {

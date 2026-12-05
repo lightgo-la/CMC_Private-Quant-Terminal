@@ -1,7 +1,7 @@
 use crate::alerts::{AlertChannelsConfig, ConditionJoinMode, LiquidityAlertRule};
 use crate::stats::liquidity::{AssetLiquidityReport, ConcentrationGrade, MarketType, RiskLevel};
 use crate::stats::online::AssetAnomalyTracker;
-use crate::ui::theme::{legend_headroom_x, PLOT_LEGEND_RESERVE_PX};
+use crate::ui::theme::{category_grid_marks, legend_headroom_x, PLOT_LEGEND_RESERVE_PX};
 use crate::ui::theme::{
     accent_bar, alert_drawer_frame_in, card_frame_in, channel_toggle_chip, delta_pill,
     ensure_room_in_row, fitted_label, gold_action_button, hhi_gauge, insight_banner,
@@ -16,7 +16,7 @@ use egui::{
 };
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{
-    Bar, BarChart, BoxElem, BoxPlot, BoxSpread, HLine, Legend, LineStyle, MarkerShape, Plot,
+    AxisHints, Bar, BarChart, BoxElem, BoxPlot, BoxSpread, HLine, Legend, LineStyle, MarkerShape, Plot,
     PlotPoint, Points, Text, VLine,
 };
 use serde::{Deserialize, Serialize};
@@ -794,12 +794,12 @@ fn render_spread_bridge_bar(ui: &mut Ui, selected: &AssetLiquidityReport) {
     let min_lbl = if selected.spread.min_venue.is_empty() {
         "Low".to_string()
     } else {
-        format!("Low {}", abbreviate_venue_label(&selected.spread.min_venue, 9))
+        format!("Low {}", abbreviate_venue_label(&selected.spread.min_venue, 12))
     };
     let max_lbl = if selected.spread.max_venue.is_empty() {
         "High".to_string()
     } else {
-        format!("High {}", abbreviate_venue_label(&selected.spread.max_venue, 9))
+        format!("High {}", abbreviate_venue_label(&selected.spread.max_venue, 12))
     };
     let ly = track.bottom() + 2.0_f32;
     p.text(
@@ -1287,6 +1287,14 @@ fn render_unified_comparison_card(
     });
 }
 
+/// Body text (used by egui_plot for tick labels, legend and hover) at 11 pt inside the
+/// current scope.
+fn compact_plot_text(ui: &mut Ui) {
+    ui.style_mut()
+        .text_styles
+        .insert(egui::TextStyle::Body, FontId::proportional(11.0_f32));
+}
+
 fn render_deviation_boxplot_with_venues(
     ui: &mut Ui,
     reports: &[AssetLiquidityReport],
@@ -1407,90 +1415,100 @@ fn render_deviation_boxplot_with_venues(
         ui.available_width(),
         PLOT_LEGEND_RESERVE_PX,
     );
-    let plot_resp = Plot::new("rwa_deviation_boxplot")
-        .height(plot_height)
-        .legend(Legend::default())
-        .include_x(0.5)
-        .include_x(legend_room_x)
-        .y_axis_label("Deviation vs VWAP (bps)")
-        .x_axis_formatter(move |mark, _range| {
-            let slot = mark.value.round() as isize - 1;
-            if (mark.value - mark.value.round()).abs() < 0.01
-                && slot >= 0
-                && (slot as usize) < labels_axis.len()
-            {
-                labels_axis[slot as usize].clone()
-            } else {
-                String::new()
-            }
-        })
-        .label_formatter(move |name, pt| {
-            if let Some(best) = meta_hover
-                .iter()
-                .filter(|m| (m.x - pt.x).abs() < 0.28 && (m.y - pt.y).abs() < 4.5)
-                .min_by(|a, b| {
-                    let da = (a.y - pt.y).abs() - if a.is_outlier { 0.8 } else { 0.0 };
-                    let db = (b.y - pt.y).abs() - if b.is_outlier { 0.8 } else { 0.0 };
-                    da.total_cmp(&db)
+    // 11 pt axis/legend text: egui_plot skips an X label wider than the tick spacing
+    // (ONDO vanished between USDY and ETH at the default window width).
+    let plot_resp = ui
+        .scope(|ui| {
+            compact_plot_text(ui);
+        Plot::new("rwa_deviation_boxplot")
+                .height(plot_height)
+                .legend(Legend::default())
+                .include_x(0.5)
+                .include_x(legend_room_x)
+                .x_grid_spacer(category_grid_marks(labels_axis.len()))
+                // Default X labels hide below 60 px spacing; short asset tickers fit in ~24 px.
+                .custom_x_axes(vec![AxisHints::new_x().label_spacing(22.0..=30.0)])
+                .y_axis_label("Deviation vs VWAP (bps)")
+                .x_axis_formatter(move |mark, _range| {
+                    let slot = mark.value.round() as isize - 1;
+                    if (mark.value - mark.value.round()).abs() < 0.01
+                        && slot >= 0
+                        && (slot as usize) < labels_axis.len()
+                    {
+                        labels_axis[slot as usize].clone()
+                    } else {
+                        String::new()
+                    }
                 })
-            {
-                let tag = if best.is_outlier { " [Outlier Pool]" } else { "" };
-                return format!(
-                    "{} · {} ({}){}\nDeviation: {:+.2} bps  |  Price: {}\n24h Volume: {} (Share {:.1}%)",
-                    best.symbol,
-                    best.exchange,
-                    best.chain,
-                    tag,
-                    best.dev_bps,
-                    format_price(best.price_usd),
-                    format_usd_compact(best.volume_usd),
-                    best.share_pct
-                );
-            }
-            if name.is_empty() {
-                format!("Deviation: {:+.1} bps", pt.y)
-            } else {
-                format!("{name}\nDeviation: {:+.1} bps", pt.y)
-            }
-        })
-        .show(ui, |plot_ui| {
-            plot_ui.hline(
-                HLine::new(0.0)
-                    .name("VWAP Baseline (0 bps)")
-                    .color(pal.border_strong)
-                    .style(LineStyle::Dashed { length: 5.0_f32 }),
-            );
-            plot_ui.box_plot(BoxPlot::new(boxes).name("Quartile IQR (Q1~Med~Q3)"));
-
-            if show_exchange_points {
-                for (pts, label, col, shape) in [
-                    (binance_pts, "Binance", pal.accent_gold, MarkerShape::Circle),
-                    (bybit_pts, "Bybit", pal.accent_amber, MarkerShape::Square),
-                    (okx_pts, "OKX", pal.accent_cyan, MarkerShape::Circle),
-                    (kraken_pts, "Kraken", pal.accent_emerald, MarkerShape::Up),
-                    (bitfinex_pts, "Bitfinex", pal.accent_rose, MarkerShape::Down),
-                    (dex_pts, "On-Chain DEX Pools", pal.accent_violet, MarkerShape::Diamond),
-                ] {
-                    if !pts.is_empty() {
-                        plot_ui.points(
-                            Points::new(pts)
-                                .name(label)
-                                .shape(shape)
-                                .radius(4.8_f32)
-                                .color(col),
+                .label_formatter(move |name, pt| {
+                    if let Some(best) = meta_hover
+                        .iter()
+                        .filter(|m| (m.x - pt.x).abs() < 0.28 && (m.y - pt.y).abs() < 4.5)
+                        .min_by(|a, b| {
+                            let da = (a.y - pt.y).abs() - if a.is_outlier { 0.8 } else { 0.0 };
+                            let db = (b.y - pt.y).abs() - if b.is_outlier { 0.8 } else { 0.0 };
+                            da.total_cmp(&db)
+                        })
+                    {
+                        let tag = if best.is_outlier { " [Outlier Pool]" } else { "" };
+                        return format!(
+                            "{} · {} ({}){}\nDeviation: {:+.2} bps  |  Price: {}\n24h Volume: {} (Share {:.1}%)",
+                            best.symbol,
+                            best.exchange,
+                            best.chain,
+                            tag,
+                            best.dev_bps,
+                            format_price(best.price_usd),
+                            format_usd_compact(best.volume_usd),
+                            best.share_pct
                         );
                     }
-                }
-            }
-            if !outlier_pts.is_empty() {
-                plot_ui.points(
-                    Points::new(outlier_pts)
-                        .name("Outlier Venues (>1.5·IQR)")
-                        .radius(6.0_f32)
-                        .color(pal.accent_crimson),
-                );
-            }
-        });
+                    if name.is_empty() {
+                        format!("Deviation: {:+.1} bps", pt.y)
+                    } else {
+                        format!("{name}\nDeviation: {:+.1} bps", pt.y)
+                    }
+                })
+                .show(ui, |plot_ui| {
+                    plot_ui.hline(
+                        HLine::new(0.0)
+                            .name("VWAP Baseline (0 bps)")
+                            .color(pal.border_strong)
+                            .style(LineStyle::Dashed { length: 5.0_f32 }),
+                    );
+                    plot_ui.box_plot(BoxPlot::new(boxes).name("Quartile IQR (Q1~Med~Q3)"));
+
+                    if show_exchange_points {
+                        for (pts, label, col, shape) in [
+                            (binance_pts, "Binance", pal.accent_gold, MarkerShape::Circle),
+                            (bybit_pts, "Bybit", pal.accent_amber, MarkerShape::Square),
+                            (okx_pts, "OKX", pal.accent_cyan, MarkerShape::Circle),
+                            (kraken_pts, "Kraken", pal.accent_emerald, MarkerShape::Up),
+                            (bitfinex_pts, "Bitfinex", pal.accent_rose, MarkerShape::Down),
+                            (dex_pts, "On-Chain DEX Pools", pal.accent_violet, MarkerShape::Diamond),
+                        ] {
+                            if !pts.is_empty() {
+                                plot_ui.points(
+                                    Points::new(pts)
+                                        .name(label)
+                                        .shape(shape)
+                                        .radius(4.8_f32)
+                                        .color(col),
+                                );
+                            }
+                        }
+                    }
+                    if !outlier_pts.is_empty() {
+                        plot_ui.points(
+                            Points::new(outlier_pts)
+                                .name("Outlier Venues (>1.5·IQR)")
+                                .radius(6.0_f32)
+                                .color(pal.accent_crimson),
+                        );
+                    }
+                })
+        })
+        .inner;
 
     if plot_resp.response.clicked() {
         if let Some(pointer_pos) = plot_resp.response.interact_pointer_pos() {
@@ -1570,40 +1588,50 @@ fn render_multi_exchange_grouped_bps_chart(
         ui.available_width(),
         PLOT_LEGEND_RESERVE_PX,
     );
-    let plot_resp = Plot::new("multi_exchange_grouped_bps_plot")
-        .height(plot_height)
-        .legend(Legend::default())
-        .include_x(0.5)
-        .include_x(legend_room_x)
-        .y_axis_label("Deviation vs VWAP (bps)")
-        .x_axis_formatter(move |mark, _range| {
-            let slot = mark.value.round() as isize - 1;
-            if (mark.value - mark.value.round()).abs() < 0.01
-                && slot >= 0
-                && (slot as usize) < labels.len()
-            {
-                labels[slot as usize].clone()
-            } else {
-                String::new()
-            }
-        })
-        .show(ui, |plot_ui| {
-            plot_ui.hline(
-                HLine::new(0.0)
-                    .name("VWAP (0 bps)")
-                    .color(pal.border_strong)
-                    .style(LineStyle::Dashed { length: 5.0_f32 }),
-            );
-            for (v_idx, (v_name, v_col, _)) in venues.iter().enumerate() {
-                if !series_bars[v_idx].is_empty() {
-                    plot_ui.bar_chart(
-                        BarChart::new(std::mem::take(&mut series_bars[v_idx]))
-                            .name(*v_name)
-                            .color(*v_col),
+    // 11 pt axis/legend text: egui_plot skips an X label wider than the tick spacing
+    // (ONDO vanished between USDY and ETH at the default window width).
+    let plot_resp = ui
+        .scope(|ui| {
+            compact_plot_text(ui);
+        Plot::new("multi_exchange_grouped_bps_plot")
+                .height(plot_height)
+                .legend(Legend::default())
+                .include_x(0.5)
+                .include_x(legend_room_x)
+                .x_grid_spacer(category_grid_marks(labels.len()))
+                // Default X labels hide below 60 px spacing; short asset tickers fit in ~24 px.
+                .custom_x_axes(vec![AxisHints::new_x().label_spacing(22.0..=30.0)])
+                .y_axis_label("Deviation vs VWAP (bps)")
+                .x_axis_formatter(move |mark, _range| {
+                    let slot = mark.value.round() as isize - 1;
+                    if (mark.value - mark.value.round()).abs() < 0.01
+                        && slot >= 0
+                        && (slot as usize) < labels.len()
+                    {
+                        labels[slot as usize].clone()
+                    } else {
+                        String::new()
+                    }
+                })
+                .show(ui, |plot_ui| {
+                    plot_ui.hline(
+                        HLine::new(0.0)
+                            .name("VWAP (0 bps)")
+                            .color(pal.border_strong)
+                            .style(LineStyle::Dashed { length: 5.0_f32 }),
                     );
-                }
-            }
-        });
+                    for (v_idx, (v_name, v_col, _)) in venues.iter().enumerate() {
+                        if !series_bars[v_idx].is_empty() {
+                            plot_ui.bar_chart(
+                                BarChart::new(std::mem::take(&mut series_bars[v_idx]))
+                                    .name(*v_name)
+                                    .color(*v_col),
+                            );
+                        }
+                    }
+                })
+        })
+        .inner;
 
     if plot_resp.response.clicked() {
         if let Some(pos) = plot_resp.response.interact_pointer_pos() {
@@ -1690,39 +1718,56 @@ fn render_multi_asset_share_stack_chart(
     }
 
     let idxs_click = filtered_idxs.to_vec();
-    let plot_resp = Plot::new("multi_asset_share_stack_plot")
-        .height(plot_height)
-        .legend(Legend::default())
-        .y_axis_label("Volume Share (100%)")
-        .x_axis_formatter(move |mark, _range| {
-            let slot = mark.value.round() as isize - 1;
-            if (mark.value - mark.value.round()).abs() < 0.01
-                && slot >= 0
-                && (slot as usize) < labels.len()
-            {
-                labels[slot as usize].clone()
-            } else {
-                String::new()
-            }
+    let legend_room_x = legend_headroom_x(
+        0.5,
+        labels.len() as f64 + 0.5,
+        ui.available_width(),
+        PLOT_LEGEND_RESERVE_PX,
+    );
+    // 11 pt axis/legend text: egui_plot skips an X label wider than the tick spacing
+    // (ONDO vanished between USDY and ETH at the default window width).
+    let plot_resp = ui
+        .scope(|ui| {
+            compact_plot_text(ui);
+        Plot::new("multi_asset_share_stack_plot")
+                .height(plot_height)
+                .legend(Legend::default())
+                .include_x(0.5)
+                .include_x(legend_room_x)
+                .x_grid_spacer(category_grid_marks(labels.len()))
+                .custom_x_axes(vec![AxisHints::new_x().label_spacing(22.0..=30.0)])
+                .y_axis_label("Volume Share (100%)")
+                .x_axis_formatter(move |mark, _range| {
+                    let slot = mark.value.round() as isize - 1;
+                    if (mark.value - mark.value.round()).abs() < 0.01
+                        && slot >= 0
+                        && (slot as usize) < labels.len()
+                    {
+                        labels[slot as usize].clone()
+                    } else {
+                        String::new()
+                    }
+                })
+                .show(ui, |plot_ui| {
+                    plot_ui.bar_chart(BarChart::new(top1_bars).name("Top 1 CEX Share (%)").color(pal.accent_gold));
+                    plot_ui.bar_chart(
+                        BarChart::new(top23_bars)
+                            .name("#2~#3 CEX Share (%)")
+                            .color(pal.accent_cyan),
+                    );
+                    plot_ui.bar_chart(
+                        BarChart::new(rest_cex_bars)
+                            .name("Residual Global CEX (%)")
+                            .color(pal.accent_emerald),
+                    );
+                    plot_ui.bar_chart(
+                        BarChart::new(dex_bars)
+                            .name("On-Chain DEX Share (%)")
+                            .color(pal.accent_violet),
+                    );
+                })
         })
-        .show(ui, |plot_ui| {
-            plot_ui.bar_chart(BarChart::new(top1_bars).name("Top 1 CEX Share (%)").color(pal.accent_gold));
-            plot_ui.bar_chart(
-                BarChart::new(top23_bars)
-                    .name("#2~#3 CEX Share (%)")
-                    .color(pal.accent_cyan),
-            );
-            plot_ui.bar_chart(
-                BarChart::new(rest_cex_bars)
-                    .name("Residual Global CEX (%)")
-                    .color(pal.accent_emerald),
-            );
-            plot_ui.bar_chart(
-                BarChart::new(dex_bars)
-                    .name("On-Chain DEX Share (%)")
-                    .color(pal.accent_violet),
-            );
-        });
+        .inner;
 
     if plot_resp.response.clicked() {
         if let Some(pos) = plot_resp.response.interact_pointer_pos() {
@@ -2013,15 +2058,17 @@ fn render_share_barchart_card(ui: &mut Ui, selected: &AssetLiquidityReport, plot
                 (
                     (i + 1) as f64,
                     r.share_pct + label_gap,
-                    format!("{}\n{:.1}%", abbreviate_venue_label(&r.exchange, 10), r.share_pct),
+                    format!("{}\n{:.1}%", abbreviate_venue_label(&r.exchange, 12), r.share_pct),
                 )
             })
             .collect();
         let bar_label_top = max_share * 1.22 + label_gap;
         let names_for_axis = x_names;
+        let n_share_bars = names_for_axis.len();
         Plot::new("venue_share_barchart")
             .height(plot_height)
             .legend(Legend::default())
+            .x_grid_spacer(category_grid_marks(n_share_bars))
             .y_axis_label("Share (%)")
             .x_axis_formatter(move |mark, _range| {
                 let idx = mark.value.round() as isize - 1;
@@ -2329,3 +2376,4 @@ fn short_risk(r: RiskLevel) -> &'static str {
         RiskLevel::Critical => "Crit",
     }
 }
+

@@ -1028,6 +1028,10 @@ fn render_watchlist_panel(
 
         let mut any_flash_active = false;
         let table_h = (ui.available_height() - 6.0_f32).max(200.0_f32);
+        // Columns share the panel width so the Signal column stays visible at the default window
+        // size (fixed 122/118/84/78 px widths overflowed a ~390 px panel and clipped it).
+        let list_w = ui.available_width();
+        let col_w = |share: f32, min: f32| (list_w * share).max(min);
         ScrollArea::horizontal()
             .id_salt("watchlist_hscroll")
             .show(ui, |ui| {
@@ -1038,10 +1042,10 @@ fn render_watchlist_panel(
                     .sense(Sense::click())
                     .max_scroll_height(table_h)
                     .min_scrolled_height(table_h)
-                    .column(Column::initial(122.0_f32).at_least(100.0_f32))
-                    .column(Column::initial(118.0_f32).at_least(100.0_f32))
-                    .column(Column::initial(84.0_f32).at_least(80.0_f32))
-                    .column(Column::remainder().at_least(78.0_f32))
+                    .column(Column::initial(col_w(0.30, 96.0_f32)).at_least(90.0_f32))
+                    .column(Column::initial(col_w(0.29, 96.0_f32)).at_least(92.0_f32))
+                    .column(Column::initial(col_w(0.19, 66.0_f32)).at_least(60.0_f32))
+                    .column(Column::remainder().at_least(64.0_f32))
                     .header(24.0_f32, |mut header| {
                         header.col(|ui| {
                             if sortable_header(

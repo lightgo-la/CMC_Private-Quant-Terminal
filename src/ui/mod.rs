@@ -60,6 +60,8 @@ pub fn format_timestamp_hms(rfc3339: &str) -> String {
 /// Middle-ellipsis venue label formatter that preserves trailing pool disambiguators
 /// such as `"uniswap-v3 (12ab)"` -> `"unisw…(12ab)"` instead of colliding as `"uniswap-v…"`.
 pub fn abbreviate_venue_label(name: &str, max_chars: usize) -> String {
+    let short = short_dex_name(name);
+    let name = short.as_str();
     let chars: Vec<char> = name.chars().collect();
     if chars.len() <= max_chars || max_chars < 5 {
         return name.to_string();
@@ -85,9 +87,34 @@ pub fn abbreviate_venue_label(name: &str, max_chars: usize) -> String {
     format!("{}…{}", head.trim_end(), tail.trim_start())
 }
 
+/// Shorter display names for the DEX slugs the client queries (`uniswap-v3-arbitrum (0503)`
+/// -> `UniV3·Arb (0503)`), so labels keep the pool suffix instead of collapsing to `uni…`.
+fn short_dex_name(name: &str) -> String {
+    const SHORT: [(&str, &str); 4] = [
+        ("uniswap-v3-arbitrum", "UniV3·Arb"),
+        ("uniswap-v3", "UniV3"),
+        ("raydium", "Raydium"),
+        ("pancakeswap-v3", "PancakeV3"),
+    ];
+    for (slug, short) in SHORT {
+        if let Some(rest) = name.strip_prefix(slug) {
+            return format!("{short}{rest}");
+        }
+    }
+    name.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_dex_slugs_are_shortened_before_truncation() {
+        assert_eq!(abbreviate_venue_label("uniswap-v3 (f337)", 12), "UniV3 (f337)");
+        assert_eq!(abbreviate_venue_label("uniswap-v3-arbitrum (0503)", 16), "UniV3·Arb (0503)");
+        assert_eq!(abbreviate_venue_label("raydium (YQo2)", 14), "Raydium (YQo2)");
+        assert_eq!(abbreviate_venue_label("Binance", 12), "Binance");
+    }
 
     #[test]
     fn test_abbreviate_venue_preserves_pool_suffix() {

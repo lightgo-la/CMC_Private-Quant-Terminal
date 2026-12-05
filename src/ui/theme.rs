@@ -606,6 +606,20 @@ pub fn remaining_row_width(ui: &Ui) -> f32 {
 }
 
 /// Width of `text` in the proportional font at `size`.
+/// X grid for category charts whose categories sit at x = 1..=n: one mark per category and
+/// none in the legend strip, so every category label is drawn whatever the zoom (the default
+/// log spacer picked 2.5- or 5-wide steps once the range included the legend headroom).
+pub fn category_grid_marks(n: usize) -> impl Fn(egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
+    move |_input| {
+        (1..=n)
+            .map(|i| egui_plot::GridMark {
+                value: i as f64,
+                step_size: 1.0,
+            })
+            .collect()
+    }
+}
+
 /// Screen width reserved for an `egui_plot` legend in the top-right corner.
 pub const PLOT_LEGEND_RESERVE_PX: f32 = 210.0;
 
@@ -2025,6 +2039,17 @@ mod tests {
         assert!((hhi_gauge_fraction(2_500.0) - 0.65).abs() < 1e-6);
         assert!((hhi_gauge_fraction(10_000.0) - 1.0).abs() < 1e-6);
         assert_eq!(hhi_gauge_fraction(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn test_category_grid_marks_one_per_category() {
+        let marks = category_grid_marks(3)(egui_plot::GridInput {
+            bounds: (0.0, 12.0),
+            base_step_size: 0.1,
+        });
+        let values: Vec<f64> = marks.iter().map(|m| m.value).collect();
+        assert_eq!(values, vec![1.0, 2.0, 3.0]);
+        assert!(marks.iter().all(|m| m.step_size == 1.0));
     }
 
     #[test]
