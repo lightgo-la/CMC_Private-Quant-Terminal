@@ -201,7 +201,8 @@ mod tests {
     #[test]
     fn interval_never_drops_below_cmc_refresh_cadence() {
         let plan = plan_intervals(input(1_000_000, 1.0, 5.0, None));
-        assert_eq!(plan.tick_interval_secs, MIN_INTERVAL_SECS);
+        // literal on purpose: CMC listings refresh every 60 s
+        assert_eq!(plan.tick_interval_secs, 60.0);
     }
 
     #[test]
