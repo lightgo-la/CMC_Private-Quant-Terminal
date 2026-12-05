@@ -2122,6 +2122,13 @@ fn build_global_tick_time_lookup(trackers: &[AssetAnomalyTracker]) -> HashMap<i6
     map
 }
 
+/// First and last tick index present in a global tick lookup (`(0, 0)` when empty).
+fn global_tick_span(map: &HashMap<i64, String>) -> (f64, f64) {
+    let lo = map.keys().min().copied().unwrap_or(0);
+    let hi = map.keys().max().copied().unwrap_or(0);
+    (lo as f64, hi as f64)
+}
+
 fn point_z_for_metric(pt: &TickMetricPoint, metric: MultiZMetric) -> f64 {
     match metric {
         MultiZMetric::DominantSignedZ => {
@@ -2410,15 +2417,19 @@ fn render_multi_asset_zscore_plot(
 
     let time_map_axis = build_global_tick_time_lookup(trackers);
     let time_map_hover = time_map_axis.clone();
+    let (first_tick, last_tick) = global_tick_span(&time_map_axis);
+    let legend_room_x =
+        legend_headroom_x(first_tick, last_tick, ui.available_width(), PLOT_LEGEND_RESERVE_PX);
 
     Plot::new("multi_asset_zscore_comparison_plot")
         .height(height.max(150.0_f32))
         .legend(Legend::default())
+        .include_x(legend_room_x)
         .y_axis_label("Z-Score (σ)")
         .x_axis_label("Time (UTC · Tick)")
         .x_axis_formatter(move |mark, _range| {
             let tick = mark.value.round() as i64;
-            if (mark.value - tick as f64).abs() < 0.01 {
+            if (mark.value - tick as f64).abs() < 0.01 && tick as f64 <= last_tick {
                 if let Some(hms) = time_map_axis.get(&tick) {
                     return format!("{hms}\n(#{tick})");
                 }
@@ -2504,15 +2515,19 @@ fn render_multi_relative_price_plot(
 
     let time_map_axis = build_global_tick_time_lookup(trackers);
     let time_map_hover = time_map_axis.clone();
+    let (first_tick, last_tick) = global_tick_span(&time_map_axis);
+    let legend_room_x =
+        legend_headroom_x(first_tick, last_tick, ui.available_width(), PLOT_LEGEND_RESERVE_PX);
 
     Plot::new("multi_asset_relative_return_plot")
         .height(height.max(150.0_f32))
         .legend(Legend::default())
+        .include_x(legend_room_x)
         .y_axis_label("Cumulative Relative Return (%)")
         .x_axis_label("Time (UTC · Tick)")
         .x_axis_formatter(move |mark, _range| {
             let tick = mark.value.round() as i64;
-            if (mark.value - tick as f64).abs() < 0.01 {
+            if (mark.value - tick as f64).abs() < 0.01 && tick as f64 <= last_tick {
                 if let Some(hms) = time_map_axis.get(&tick) {
                     return format!("{hms}\n(#{tick})");
                 }
@@ -2592,15 +2607,19 @@ fn render_multi_volume_ratio_plot(
 
     let time_map_axis = build_global_tick_time_lookup(trackers);
     let time_map_hover = time_map_axis.clone();
+    let (first_tick, last_tick) = global_tick_span(&time_map_axis);
+    let legend_room_x =
+        legend_headroom_x(first_tick, last_tick, ui.available_width(), PLOT_LEGEND_RESERVE_PX);
 
     Plot::new("multi_asset_volume_ratio_plot")
         .height(height.max(150.0_f32))
         .legend(Legend::default())
+        .include_x(legend_room_x)
         .y_axis_label("Volume vs Mean (x)")
         .x_axis_label("Time (UTC · Tick)")
         .x_axis_formatter(move |mark, _range| {
             let tick = mark.value.round() as i64;
-            if (mark.value - tick as f64).abs() < 0.01 {
+            if (mark.value - tick as f64).abs() < 0.01 && tick as f64 <= last_tick {
                 if let Some(hms) = time_map_axis.get(&tick) {
                     return format!("{hms}\n(#{tick})");
                 }
