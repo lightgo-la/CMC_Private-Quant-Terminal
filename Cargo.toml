@@ -1,0 +1,19 @@
+[package]
+name = "cmc_private_quant_terminal"
+version = "0.2.0"
+edition = "2021"
+description = "CMC Private Quant Terminal — Real-Time CMC Anomaly Detection, Multi-Comparison Charts, Cross-Venue Liquidity Box Plot & Encrypted MCP Hub"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+egui = "0.31"
+egui_extras = "0.31"
+egui_plot = "0.31"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
+reqwest = { version = "0.12", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+rusqlite = { version = "0.43", features = ["bundled"] }
+keyring = { version = "3.6", features = ["windows-native"] }

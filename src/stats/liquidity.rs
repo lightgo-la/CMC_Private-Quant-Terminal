@@ -1,0 +1,468 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MarketType {
+    Cex,
+    Dex,
+    RwaPrimary,
+}
+
+impl MarketType {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cex => "CEX",
+            Self::Dex => "DEX",
+            Self::RwaPrimary => "RWA Direct",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketQuote {
+    pub exchange: String,
+    pub chain: String,
+    pub pair: String,
+    pub market_type: MarketType,
+    pub price_usd: f64,
+    pub volume_24h_usd: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConcentrationGrade {
+    Competitive,
+    Moderate,
+    HighlyConcentrated,
+}
+
+impl ConcentrationGrade {
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            Self::Competitive => "분산 양호 (< 1,500)",
+            Self::Moderate => "중간 집중 (1,500~2,500)",
+            Self::HighlyConcentrated => "고집중 위험 (> 2,500)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RiskLevel {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl RiskLevel {
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            Self::Low => "낮음 (안정)",
+            Self::Medium => "보통 (주의)",
+            Self::High => "높음 (경고)",
+            Self::Critical => "매우 높음 (위험)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PercentileSummary {
+    pub min: f64,
+    pub p5: f64,
+    pub q1: f64,
+    pub median: f64,
+    pub q3: f64,
+    pub p95: f64,
+    pub max: f64,
+    pub iqr: f64,
+    pub whisker_low: f64,
+    pub whisker_high: f64,
+    pub outliers: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HhiMetrics {
+    pub hhi_unit: f64,
+    pub hhi_10000: f64,
+    pub effective_markets: f64,
+    pub top1_share_pct: f64,
+    pub top3_share_pct: f64,
+    pub grade: ConcentrationGrade,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpreadMetrics {
+    pub min_price: f64,
+    pub max_price: f64,
+    pub median_price: f64,
+    pub vwap: f64,
+    pub max_min_spread_pct: f64,
+    pub median_spread_pct: f64,
+    pub spread_bps: f64,
+    pub iqr_spread_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketShareRow {
+    pub exchange: String,
+    pub chain: String,
+    pub pair: String,
+    pub market_type: MarketType,
+    pub price_usd: f64,
+    pub volume_24h_usd: f64,
+    pub share_pct: f64,
+    pub hhi_contrib_10000: f64,
+    pub vwap_dev_bps: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetLiquidityReport {
+    pub symbol: String,
+    pub name: String,
+    pub category: String,
+    pub total_volume_24h: f64,
+    pub market_count: usize,
+    pub hhi: HhiMetrics,
+    pub spread: SpreadMetrics,
+    pub price_percentiles: PercentileSummary,
+    pub deviation_bps_percentiles: PercentileSummary,
+    pub risk_score: f64,
+    pub risk_level: RiskLevel,
+    pub market_rows: Vec<MarketShareRow>,
+}
+
+/// Linear-interpolated percentile (R-7 definition) on an ascending sorted slice.
+pub fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    let clamped_p = p.clamp(0.0, 100.0) / 100.0;
+    let idx = clamped_p * (sorted.len() - 1) as f64;
+    let lo = idx.floor() as usize;
+    let hi = idx.ceil() as usize;
+    let frac = idx - lo as f64;
+    sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+}
+
+/// Computes Tukey 1.5*IQR box-plot percentiles, whiskers, and outlier observations.
+pub fn compute_percentiles(values: &[f64]) -> PercentileSummary {
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
+        return PercentileSummary {
+            min: 0.0,
+            p5: 0.0,
+            q1: 0.0,
+            median: 0.0,
+            q3: 0.0,
+            p95: 0.0,
+            max: 0.0,
+            iqr: 0.0,
+            whisker_low: 0.0,
+            whisker_high: 0.0,
+            outliers: Vec::new(),
+        };
+    }
+    sorted.sort_by(|a, b| a.total_cmp(b));
+
+    let min = sorted[0];
+    let max = sorted[sorted.len() - 1];
+    let p5 = percentile_sorted(&sorted, 5.0);
+    let q1 = percentile_sorted(&sorted, 25.0);
+    let median = percentile_sorted(&sorted, 50.0);
+    let q3 = percentile_sorted(&sorted, 75.0);
+    let p95 = percentile_sorted(&sorted, 95.0);
+    let iqr = (q3 - q1).max(0.0);
+
+    let lower_fence = q1 - 1.5 * iqr;
+    let upper_fence = q3 + 1.5 * iqr;
+
+    let whisker_low = sorted
+        .iter()
+        .copied()
+        .find(|&v| v >= lower_fence)
+        .unwrap_or(min)
+        .min(q1);
+    let whisker_high = sorted
+        .iter()
+        .rev()
+        .copied()
+        .find(|&v| v <= upper_fence)
+        .unwrap_or(max)
+        .max(q3);
+
+    let outliers = sorted
+        .iter()
+        .copied()
+        .filter(|&v| v < lower_fence || v > upper_fence)
+        .collect();
+
+    PercentileSummary {
+        min,
+        p5,
+        q1,
+        median,
+        q3,
+        p95,
+        max,
+        iqr,
+        whisker_low,
+        whisker_high,
+        outliers,
+    }
+}
+
+pub fn analyze_asset_liquidity(
+    symbol: String,
+    name: String,
+    category: String,
+    quotes: &[MarketQuote],
+) -> AssetLiquidityReport {
+    let valid_quotes: Vec<&MarketQuote> = quotes
+        .iter()
+        .filter(|q| {
+            q.price_usd.is_finite()
+                && q.price_usd > 0.0
+                && q.volume_24h_usd.is_finite()
+                && q.volume_24h_usd > 0.0
+        })
+        .collect();
+
+    let total_volume: f64 = valid_quotes.iter().map(|q| q.volume_24h_usd).sum();
+    let market_count = valid_quotes.len();
+
+    if market_count == 0 || total_volume <= 0.0 {
+        let empty_p = compute_percentiles(&[]);
+        return AssetLiquidityReport {
+            symbol,
+            name,
+            category,
+            total_volume_24h: 0.0,
+            market_count: 0,
+            hhi: HhiMetrics {
+                hhi_unit: 1.0,
+                hhi_10000: 10_000.0,
+                effective_markets: 0.0,
+                top1_share_pct: 0.0,
+                top3_share_pct: 0.0,
+                grade: ConcentrationGrade::HighlyConcentrated,
+            },
+            spread: SpreadMetrics {
+                min_price: 0.0,
+                max_price: 0.0,
+                median_price: 0.0,
+                vwap: 0.0,
+                max_min_spread_pct: 0.0,
+                median_spread_pct: 0.0,
+                spread_bps: 0.0,
+                iqr_spread_pct: 0.0,
+            },
+            price_percentiles: empty_p.clone(),
+            deviation_bps_percentiles: empty_p,
+            risk_score: 100.0,
+            risk_level: RiskLevel::Critical,
+            market_rows: Vec::new(),
+        };
+    }
+
+    let prices: Vec<f64> = valid_quotes.iter().map(|q| q.price_usd).collect();
+    let price_percentiles = compute_percentiles(&prices);
+
+    let vwap = valid_quotes
+        .iter()
+        .map(|q| q.price_usd * q.volume_24h_usd)
+        .sum::<f64>()
+        / total_volume;
+
+    let mut rows: Vec<MarketShareRow> = valid_quotes
+        .iter()
+        .map(|q| {
+            let share = q.volume_24h_usd / total_volume;
+            let share_pct = share * 100.0;
+            let vwap_dev_bps = if vwap > 0.0 {
+                ((q.price_usd - vwap) / vwap) * 10_000.0
+            } else {
+                0.0
+            };
+            MarketShareRow {
+                exchange: q.exchange.clone(),
+                chain: q.chain.clone(),
+                pair: q.pair.clone(),
+                market_type: q.market_type,
+                price_usd: q.price_usd,
+                volume_24h_usd: q.volume_24h_usd,
+                share_pct,
+                hhi_contrib_10000: share_pct * share_pct,
+                vwap_dev_bps,
+            }
+        })
+        .collect();
+
+    rows.sort_by(|a, b| b.volume_24h_usd.total_cmp(&a.volume_24h_usd));
+
+    let hhi_10000: f64 = rows.iter().map(|r| r.hhi_contrib_10000).sum();
+    let hhi_unit = hhi_10000 / 10_000.0;
+    let effective_markets = if hhi_unit > 1e-12 { 1.0 / hhi_unit } else { 0.0 };
+    let top1_share_pct = rows.first().map(|r| r.share_pct).unwrap_or(0.0);
+    let top3_share_pct: f64 = rows.iter().take(3).map(|r| r.share_pct).sum();
+
+    let grade = if hhi_10000 < 1500.0 {
+        ConcentrationGrade::Competitive
+    } else if hhi_10000 <= 2500.0 {
+        ConcentrationGrade::Moderate
+    } else {
+        ConcentrationGrade::HighlyConcentrated
+    };
+
+    let min_price = price_percentiles.min;
+    let max_price = price_percentiles.max;
+    let median_price = price_percentiles.median;
+
+    let max_min_spread_pct = if min_price > 0.0 {
+        ((max_price - min_price) / min_price) * 100.0
+    } else {
+        0.0
+    };
+    let median_spread_pct = if median_price > 0.0 {
+        ((max_price - min_price) / median_price) * 100.0
+    } else {
+        0.0
+    };
+    let spread_bps = max_min_spread_pct * 100.0;
+    let iqr_spread_pct = if median_price > 0.0 {
+        (price_percentiles.iqr / median_price) * 100.0
+    } else {
+        0.0
+    };
+
+    let dev_bps: Vec<f64> = rows.iter().map(|r| r.vwap_dev_bps).collect();
+    let deviation_bps_percentiles = compute_percentiles(&dev_bps);
+
+    let hhi_risk = ((hhi_10000 - 1000.0) / 5000.0).clamp(0.0, 1.0) * 100.0;
+    let spread_risk = (spread_bps / 150.0).clamp(0.0, 1.0) * 100.0;
+    let depth_risk = if market_count >= 8 {
+        0.0
+    } else {
+        ((8.0 - market_count as f64) / 7.0).clamp(0.0, 1.0) * 100.0
+    };
+    let risk_score = (0.50 * hhi_risk + 0.35 * spread_risk + 0.15 * depth_risk).clamp(0.0, 100.0);
+
+    let risk_level = if risk_score < 25.0 {
+        RiskLevel::Low
+    } else if risk_score < 50.0 {
+        RiskLevel::Medium
+    } else if risk_score < 75.0 {
+        RiskLevel::High
+    } else {
+        RiskLevel::Critical
+    };
+
+    AssetLiquidityReport {
+        symbol,
+        name,
+        category,
+        total_volume_24h: total_volume,
+        market_count,
+        hhi: HhiMetrics {
+            hhi_unit,
+            hhi_10000,
+            effective_markets,
+            top1_share_pct,
+            top3_share_pct,
+            grade,
+        },
+        spread: SpreadMetrics {
+            min_price,
+            max_price,
+            median_price,
+            vwap,
+            max_min_spread_pct,
+            median_spread_pct,
+            spread_bps,
+            iqr_spread_pct,
+        },
+        price_percentiles,
+        deviation_bps_percentiles,
+        risk_score,
+        risk_level,
+        market_rows: rows,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hhi_equal_shares() {
+        let quotes: Vec<MarketQuote> = (0..4)
+            .map(|i| MarketQuote {
+                exchange: format!("Ex{i}"),
+                chain: "Ethereum".into(),
+                pair: "PAXG/USDT".into(),
+                market_type: MarketType::Cex,
+                price_usd: 2650.0 + i as f64,
+                volume_24h_usd: 1_000_000.0,
+            })
+            .collect();
+        let report = analyze_asset_liquidity(
+            "PAXG".into(),
+            "PAX Gold".into(),
+            "RWA Gold".into(),
+            &quotes,
+        );
+        assert!((report.hhi.hhi_10000 - 2500.0).abs() < 1e-6);
+        assert!((report.hhi.hhi_unit - 0.25).abs() < 1e-6);
+        assert!((report.hhi.effective_markets - 4.0).abs() < 1e-6);
+        assert_eq!(report.hhi.grade, ConcentrationGrade::Moderate);
+    }
+
+    #[test]
+    fn test_hhi_monopoly() {
+        let quotes = vec![MarketQuote {
+            exchange: "SoloDEX".into(),
+            chain: "Ethereum".into(),
+            pair: "OUSG/USDC".into(),
+            market_type: MarketType::Dex,
+            price_usd: 108.50,
+            volume_24h_usd: 5_000_000.0,
+        }];
+        let report = analyze_asset_liquidity(
+            "OUSG".into(),
+            "Ondo Short-Term US Gov".into(),
+            "RWA Treasury".into(),
+            &quotes,
+        );
+        assert!((report.hhi.hhi_10000 - 10_000.0).abs() < 1e-6);
+        assert_eq!(report.hhi.grade, ConcentrationGrade::HighlyConcentrated);
+    }
+
+    #[test]
+    fn test_empty_or_zero_volume_quotes_marked_critical() {
+        let zero_quotes = vec![MarketQuote {
+            exchange: "DeadPool".into(),
+            chain: "Ethereum".into(),
+            pair: "DEAD/USDC".into(),
+            market_type: MarketType::Dex,
+            price_usd: 1.0,
+            volume_24h_usd: 0.0,
+        }];
+        let report =
+            analyze_asset_liquidity("DEAD".into(), "Dead".into(), "RWA".into(), &zero_quotes);
+        assert_eq!(report.market_count, 0);
+        assert_eq!(report.risk_level, RiskLevel::Critical);
+        assert_eq!(report.hhi.grade, ConcentrationGrade::HighlyConcentrated);
+    }
+
+    #[test]
+    fn test_percentiles_and_spread() {
+        let vals = vec![100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 120.0];
+        let p = compute_percentiles(&vals);
+        assert!((p.min - 100.0).abs() < 1e-9);
+        assert!((p.median - 103.0).abs() < 1e-9);
+        assert!((p.max - 120.0).abs() < 1e-9);
+        assert!((p.q1 - 101.5).abs() < 1e-9);
+        assert!((p.q3 - 104.5).abs() < 1e-9);
+        assert_eq!(p.outliers, vec![120.0]);
+    }
+}
