@@ -8,6 +8,9 @@ pub struct CmcKeyInfo {
     pub credits_left_month: u64,
     pub rate_limit_minute: u64,
     pub requests_left_minute: u64,
+    /// RFC 3339 instant when the monthly credit quota resets (`plan.credit_limit_monthly_reset_timestamp`).
+    #[serde(default)]
+    pub credit_reset_utc: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -116,6 +116,17 @@ pub struct WhatsAppConfig {
     pub api_key_or_token: String,
     #[serde(skip_serializing, default)]
     pub phone_number_id: String,
+    /// Meta Cloud API approved template name. Business-initiated messages outside the 24h
+    /// customer-service window are only delivered as templates; free-form text fails there.
+    /// The template body must have exactly one `{{1}}` text variable.
+    #[serde(default)]
+    pub meta_template_name: String,
+    #[serde(default = "default_template_lang")]
+    pub meta_template_lang: String,
+}
+
+fn default_template_lang() -> String {
+    "ko".into()
 }
 
 impl Default for WhatsAppConfig {
@@ -126,6 +137,8 @@ impl Default for WhatsAppConfig {
             recipient_phone: read_config_env_var("WHATSAPP_PHONE"),
             api_key_or_token: read_config_env_var("WHATSAPP_API_KEY"),
             phone_number_id: read_config_env_var("WHATSAPP_PHONE_NUMBER_ID"),
+            meta_template_name: String::new(),
+            meta_template_lang: default_template_lang(),
         }
     }
 }
@@ -162,6 +175,23 @@ pub struct AlertChannelsConfig {
 }
 
 impl AlertChannelsConfig {
+    /// Secret values that must never appear in logs, toasts or the SQLite delivery history.
+    pub fn secret_values(&self) -> Vec<String> {
+        let mut out = vec![
+            self.telegram.bot_token.trim().to_string(),
+            self.discord.webhook_url.trim().to_string(),
+            self.whatsapp.api_key_or_token.trim().to_string(),
+        ];
+        // The path token of a Discord webhook is the credential; mask it on its own as well.
+        if let Some(tok) = self.discord.webhook_url.trim().rsplit('/').next() {
+            out.push(tok.to_string());
+        }
+        out.retain(|v| v.chars().count() >= 8);
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn ready_count(&self) -> usize {
         usize::from(self.telegram.is_ready())
             + usize::from(self.discord.is_ready())
@@ -381,10 +411,12 @@ impl LiquidityAlertRule {
         }
         if self.check_hhi {
             active_checks += 1;
-            if rep.hhi.hhi_10000 >= self.min_hhi {
+            // HHI over identified venues is only a lower bound; with little coverage it says
+            // nothing about concentration, so it cannot satisfy the condition.
+            if rep.hhi.is_reliable() && rep.hhi.hhi_10000 >= self.min_hhi {
                 matched_reasons.push(format!(
-                    "HHI 집중도 {:.0} (기준 ≥ {:.0})",
-                    rep.hhi.hhi_10000, self.min_hhi
+                    "HHI 집중도 {:.0} (기준 ≥ {:.0}, 식별 거래량 {:.0}%)",
+                    rep.hhi.hhi_10000, self.min_hhi, rep.hhi.coverage_pct
                 ));
             }
         }
@@ -423,7 +455,8 @@ impl LiquidityAlertRule {
 
         let top_venue = rep
             .market_rows
-            .first()
+            .iter()
+            .find(|r| !r.aggregate)
             .map(|r| format!("{} ({:.1}%)", r.exchange, r.share_pct))
             .unwrap_or_else(|| "-".into());
 
@@ -471,6 +504,7 @@ impl LiquidityAlertRule {
 pub enum AlertCategory {
     Anomaly,
     LiquidityBoxPlot,
+    Custom,
     TestMessage,
 }
 
@@ -587,42 +621,43 @@ pub async fn dispatch_multichannel_alert(
     send_dc: bool,
     send_wa: bool,
 ) -> Vec<AlertDeliveryRecord> {
+    let secrets = channels.secret_values();
     let do_tg = send_tg && channels.telegram.is_ready();
     let do_dc = send_dc && channels.discord.is_ready();
     let do_wa = send_wa && channels.whatsapp.is_ready();
 
     let tg_fut = async {
         if do_tg {
-            let mut rec = send_via_telegram(&http, &channels.telegram, &payload).await;
-            if !rec.success {
-                tokio::time::sleep(Duration::from_millis(550)).await;
-                rec = send_via_telegram(&http, &channels.telegram, &payload).await;
-            }
-            Some(rec)
+            Some(
+                deliver_with_retry(ChannelKind::Telegram, &payload, &secrets, || {
+                    telegram_request(&http, &channels.telegram, &payload)
+                })
+                .await,
+            )
         } else {
             None
         }
     };
     let dc_fut = async {
         if do_dc {
-            let mut rec = send_via_discord(&http, &channels.discord, &payload).await;
-            if !rec.success {
-                tokio::time::sleep(Duration::from_millis(550)).await;
-                rec = send_via_discord(&http, &channels.discord, &payload).await;
-            }
-            Some(rec)
+            Some(
+                deliver_with_retry(ChannelKind::Discord, &payload, &secrets, || {
+                    discord_request(&http, &channels.discord, &payload)
+                })
+                .await,
+            )
         } else {
             None
         }
     };
     let wa_fut = async {
         if do_wa {
-            let mut rec = send_via_whatsapp(&http, &channels.whatsapp, &payload).await;
-            if !rec.success {
-                tokio::time::sleep(Duration::from_millis(550)).await;
-                rec = send_via_whatsapp(&http, &channels.whatsapp, &payload).await;
-            }
-            Some(rec)
+            Some(
+                deliver_with_retry(ChannelKind::WhatsApp, &payload, &secrets, || {
+                    whatsapp_request(&http, &channels.whatsapp, &payload)
+                })
+                .await,
+            )
         } else {
             None
         }
@@ -632,12 +667,127 @@ pub async fn dispatch_multichannel_alert(
     [tg_res, dc_res, wa_res].into_iter().flatten().collect()
 }
 
-async fn send_via_telegram(
-    http: &Client,
-    cfg: &TelegramConfig,
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(10);
+
+/// Sends once, and retries once only when the failure is transient (connection error, 5xx,
+/// 429). 4xx such as a wrong token or chat id fail immediately; 429 honours `retry_after`.
+async fn deliver_with_retry<F>(
+    channel: ChannelKind,
     payload: &AlertPayload,
-) -> AlertDeliveryRecord {
+    secrets: &[String],
+    build: F,
+) -> AlertDeliveryRecord
+where
+    F: Fn() -> reqwest::RequestBuilder,
+{
+    let (rec, retry) = send_once(channel, payload, secrets, build()).await;
+    match retry {
+        Some(wait) if !rec.success => {
+            tokio::time::sleep(wait.min(MAX_RETRY_WAIT)).await;
+            send_once(channel, payload, secrets, build()).await.0
+        }
+        _ => rec,
+    }
+}
+
+async fn send_once(
+    channel: ChannelKind,
+    payload: &AlertPayload,
+    secrets: &[String],
+    req: reqwest::RequestBuilder,
+) -> (AlertDeliveryRecord, Option<Duration>) {
     let start = Instant::now();
+    let make = |success: bool, detail: String| AlertDeliveryRecord {
+        timestamp_utc: Utc::now().to_rfc3339(),
+        channel,
+        symbol: payload.symbol.clone(),
+        title: payload.title.clone(),
+        success,
+        detail: redact_secrets(&detail, secrets),
+    };
+    match req.send().await {
+        Ok(resp) => {
+            let ms = start.elapsed().as_millis();
+            let status = resp.status().as_u16();
+            if resp.status().is_success() {
+                let what = if channel == ChannelKind::Discord {
+                    "Embed 전송 완료"
+                } else {
+                    "전송 완료"
+                };
+                return (make(true, format!("{what} ({ms}ms)")), None);
+            }
+            let header_wait = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<f64>().ok());
+            let txt = resp.text().await.unwrap_or_default();
+            let hint = failure_hint(channel, status, &txt);
+            let detail = format!("HTTP {status} · {}{hint}", truncate_chars(&txt, 80));
+            (make(false, detail), retry_delay(status, header_wait, &txt))
+        }
+        // `without_url`: reqwest's Display embeds the request URL, which for Telegram carries
+        // the bot token in its path and for CallMeBot the API key in its query.
+        Err(e) => (
+            make(false, format!("연결 오류: {}", e.without_url())),
+            Some(Duration::from_millis(550)),
+        ),
+    }
+}
+
+/// Retry policy for an HTTP failure: 5xx and 429 are transient, other 4xx are not.
+pub fn retry_delay(status: u16, retry_after_header: Option<f64>, body: &str) -> Option<Duration> {
+    if status >= 500 {
+        return Some(Duration::from_millis(800));
+    }
+    if status != 429 {
+        return None;
+    }
+    let from_body = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| {
+        v.pointer("/parameters/retry_after")
+            .or_else(|| v.get("retry_after"))
+            .and_then(serde_json::Value::as_f64)
+    });
+    let secs = from_body.or(retry_after_header).unwrap_or(1.0);
+    Some(Duration::from_secs_f64(secs.clamp(0.2, MAX_RETRY_WAIT.as_secs_f64())))
+}
+
+fn failure_hint(channel: ChannelKind, status: u16, body: &str) -> &'static str {
+    match channel {
+        // 131047: re-engagement message (outside the 24h window) — needs an approved template.
+        ChannelKind::WhatsApp if body.contains("131047") => {
+            " → 24시간 대화 창 밖입니다. Meta 승인 템플릿 이름을 설정하세요"
+        }
+        ChannelKind::Telegram if status == 401 => " → 봇 토큰을 확인하세요",
+        ChannelKind::Telegram if status == 400 && body.contains("chat not found") => {
+            " → chat_id를 확인하고 봇에게 먼저 메시지를 보내세요"
+        }
+        ChannelKind::Discord if status == 404 => " → 웹훅이 삭제되었거나 URL이 틀렸습니다",
+        _ => "",
+    }
+}
+
+/// Replaces every secret value occurring in `text` with a masked marker.
+pub fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_string();
+    for sec in secrets {
+        let sec = sec.trim();
+        if sec.chars().count() < 8 {
+            continue;
+        }
+        if out.contains(sec) {
+            out = out.replace(sec, "***");
+        }
+        let encoded = percent_encode_query(sec);
+        if encoded != sec && out.contains(&encoded) {
+            out = out.replace(&encoded, "***");
+        }
+    }
+    out
+}
+
+fn telegram_request(http: &Client, cfg: &TelegramConfig, payload: &AlertPayload) -> reqwest::RequestBuilder {
     let url = format!(
         "https://api.telegram.org/bot{}/sendMessage",
         cfg.bot_token.trim()
@@ -648,52 +798,14 @@ async fn send_via_telegram(
         "parse_mode": "HTML",
         "disable_web_page_preview": true
     });
-
-    match http.post(&url).json(&body).send().await {
-        Ok(resp) => {
-            let ms = start.elapsed().as_millis();
-            if resp.status().is_success() {
-                AlertDeliveryRecord {
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    channel: ChannelKind::Telegram,
-                    symbol: payload.symbol.clone(),
-                    title: payload.title.clone(),
-                    success: true,
-                    detail: format!("전송 완료 ({ms}ms)"),
-                }
-            } else {
-                let status = resp.status().as_u16();
-                let txt = resp.text().await.unwrap_or_default();
-                AlertDeliveryRecord {
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    channel: ChannelKind::Telegram,
-                    symbol: payload.symbol.clone(),
-                    title: payload.title.clone(),
-                    success: false,
-                    detail: format!("HTTP {status} · {}", truncate_chars(&txt, 80)),
-                }
-            }
-        }
-        Err(e) => AlertDeliveryRecord {
-            timestamp_utc: Utc::now().to_rfc3339(),
-            channel: ChannelKind::Telegram,
-            symbol: payload.symbol.clone(),
-            title: payload.title.clone(),
-            success: false,
-            detail: format!("연결 오류: {e}"),
-        },
-    }
+    http.post(url).json(&body)
 }
 
-async fn send_via_discord(
-    http: &Client,
-    cfg: &DiscordConfig,
-    payload: &AlertPayload,
-) -> AlertDeliveryRecord {
-    let start = Instant::now();
+fn discord_request(http: &Client, cfg: &DiscordConfig, payload: &AlertPayload) -> reqwest::RequestBuilder {
     let embed_color: u32 = match payload.category {
         AlertCategory::Anomaly => 0xCE2242,
         AlertCategory::LiquidityBoxPlot => 0x185ADB,
+        AlertCategory::Custom => 0x0A8764,
         AlertCategory::TestMessage => 0x0684B4,
     };
     let embed_fields: Vec<_> = payload
@@ -713,49 +825,23 @@ async fn send_via_discord(
             "timestamp": payload.timestamp_utc
         }]
     });
-
-    match http.post(cfg.webhook_url.trim()).json(&body).send().await {
-        Ok(resp) => {
-            let ms = start.elapsed().as_millis();
-            if resp.status().is_success() {
-                AlertDeliveryRecord {
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    channel: ChannelKind::Discord,
-                    symbol: payload.symbol.clone(),
-                    title: payload.title.clone(),
-                    success: true,
-                    detail: format!("Embed 전송 완료 ({ms}ms)"),
-                }
-            } else {
-                let status = resp.status().as_u16();
-                let txt = resp.text().await.unwrap_or_default();
-                AlertDeliveryRecord {
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    channel: ChannelKind::Discord,
-                    symbol: payload.symbol.clone(),
-                    title: payload.title.clone(),
-                    success: false,
-                    detail: format!("HTTP {status} · {}", truncate_chars(&txt, 80)),
-                }
-            }
-        }
-        Err(e) => AlertDeliveryRecord {
-            timestamp_utc: Utc::now().to_rfc3339(),
-            channel: ChannelKind::Discord,
-            symbol: payload.symbol.clone(),
-            title: payload.title.clone(),
-            success: false,
-            detail: format!("연결 오류: {e}"),
-        },
-    }
+    http.post(cfg.webhook_url.trim()).json(&body)
 }
 
-async fn send_via_whatsapp(
-    http: &Client,
-    cfg: &WhatsAppConfig,
-    payload: &AlertPayload,
-) -> AlertDeliveryRecord {
-    let start = Instant::now();
+/// Meta template parameters may not contain newlines, tabs or more than 4 consecutive spaces.
+pub fn template_param_text(plain: &str) -> String {
+    let one_line = plain
+        .replace(['\r', '\t'], " ")
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let squashed = one_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&squashed, 1000)
+}
+
+fn whatsapp_request(http: &Client, cfg: &WhatsAppConfig, payload: &AlertPayload) -> reqwest::RequestBuilder {
     let plain = payload.to_plain_text();
     let phone_digits: String = cfg
         .recipient_phone
@@ -763,23 +849,43 @@ async fn send_via_whatsapp(
         .filter(|c| c.is_ascii_digit())
         .collect();
 
-    let req_result = match cfg.provider {
+    match cfg.provider {
         WhatsAppProvider::MetaCloudApi => {
             let url = format!(
                 "https://graph.facebook.com/v21.0/{}/messages",
                 cfg.phone_number_id.trim()
             );
-            let body = json!({
-                "messaging_product": "whatsapp",
-                "to": phone_digits,
-                "type": "text",
-                "text": { "preview_url": false, "body": plain }
-            });
-            http.post(&url)
+            let template = cfg.meta_template_name.trim();
+            let body = if template.is_empty() {
+                json!({
+                    "messaging_product": "whatsapp",
+                    "to": phone_digits,
+                    "type": "text",
+                    "text": { "preview_url": false, "body": plain }
+                })
+            } else {
+                let lang = if cfg.meta_template_lang.trim().is_empty() {
+                    "ko".to_string()
+                } else {
+                    cfg.meta_template_lang.trim().to_string()
+                };
+                json!({
+                    "messaging_product": "whatsapp",
+                    "to": phone_digits,
+                    "type": "template",
+                    "template": {
+                        "name": template,
+                        "language": { "code": lang },
+                        "components": [{
+                            "type": "body",
+                            "parameters": [{ "type": "text", "text": template_param_text(&plain) }]
+                        }]
+                    }
+                })
+            };
+            http.post(url)
                 .bearer_auth(cfg.api_key_or_token.trim())
                 .json(&body)
-                .send()
-                .await
         }
         WhatsAppProvider::CallMeBotOrWebhook => {
             let key_or_url = cfg.api_key_or_token.trim();
@@ -790,7 +896,7 @@ async fn send_via_whatsapp(
                     "text": plain,
                     "body": plain
                 });
-                http.post(key_or_url).json(&body).send().await
+                http.post(key_or_url).json(&body)
             } else {
                 let url = format!(
                     "https://api.callmebot.com/whatsapp.php?phone={}&text={}&apikey={}",
@@ -798,44 +904,308 @@ async fn send_via_whatsapp(
                     percent_encode_query(&plain),
                     percent_encode_query(key_or_url)
                 );
-                http.get(&url).send().await
+                http.get(url)
             }
         }
-    };
+    }
+}
 
-    match req_result {
-        Ok(resp) => {
-            let ms = start.elapsed().as_millis();
-            if resp.status().is_success() {
-                AlertDeliveryRecord {
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    channel: ChannelKind::WhatsApp,
-                    symbol: payload.symbol.clone(),
-                    title: payload.title.clone(),
-                    success: true,
-                    detail: format!("전송 완료 ({ms}ms)"),
-                }
-            } else {
-                let status = resp.status().as_u16();
-                let txt = resp.text().await.unwrap_or_default();
-                AlertDeliveryRecord {
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    channel: ChannelKind::WhatsApp,
-                    symbol: payload.symbol.clone(),
-                    title: payload.title.clone(),
-                    success: false,
-                    detail: format!("HTTP {status} · {}", truncate_chars(&txt, 80)),
-                }
-            }
+// ---------------------------------------------------------------------------------------------
+// User-defined condition alerts ("1시간 변동률 ≥ +5%", "가격 ≤ 90,000달러", ...)
+// ---------------------------------------------------------------------------------------------
+
+/// Quantity a custom rule watches on each live tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CustomMetric {
+    /// CMC `percent_change_1h` (%).
+    Change1hPct,
+    /// CMC `percent_change_24h` (%).
+    Change24hPct,
+    /// Price move since the previous received sample (%).
+    StepChangePct,
+    /// Price move versus the rule's own reference price (%), e.g. an entry price.
+    ChangeFromReferencePct,
+    /// Last price (USD).
+    PriceUsd,
+    /// 24h volume versus its long-run average (%): +50 means 1.5x the usual volume.
+    VolumeVsAveragePct,
+    /// 24h volume (USD).
+    Volume24hUsd,
+    /// Strongest statistical Z-score across volume/return channels (σ).
+    ZScore,
+}
+
+impl CustomMetric {
+    pub const ALL: [CustomMetric; 8] = [
+        CustomMetric::Change1hPct,
+        CustomMetric::Change24hPct,
+        CustomMetric::StepChangePct,
+        CustomMetric::ChangeFromReferencePct,
+        CustomMetric::PriceUsd,
+        CustomMetric::VolumeVsAveragePct,
+        CustomMetric::Volume24hUsd,
+        CustomMetric::ZScore,
+    ];
+
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            Self::Change1hPct => "1시간 변동률",
+            Self::Change24hPct => "24시간 변동률",
+            Self::StepChangePct => "직전 수신 대비 변동률",
+            Self::ChangeFromReferencePct => "기준가 대비 변동률",
+            Self::PriceUsd => "현재가",
+            Self::VolumeVsAveragePct => "거래량 평소 대비",
+            Self::Volume24hUsd => "24시간 거래량",
+            Self::ZScore => "이상치 Z-Score",
         }
-        Err(e) => AlertDeliveryRecord {
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::PriceUsd | Self::Volume24hUsd => "USD",
+            Self::ZScore => "σ",
+            _ => "%",
+        }
+    }
+
+    pub fn is_percent(self) -> bool {
+        self.unit() == "%"
+    }
+
+    pub fn format_value(self, v: f64) -> String {
+        match self {
+            Self::PriceUsd => format_price(v),
+            Self::Volume24hUsd => format_usd_compact(v),
+            Self::ZScore => format!("{v:+.2}σ"),
+            _ => format!("{v:+.2}%"),
+        }
+    }
+
+    /// Current value on `tr`, or `None` when it is not defined yet (no reference price,
+    /// no baseline, no previous sample).
+    pub fn value_of(self, tr: &AssetAnomalyTracker, reference_price: f64) -> Option<f64> {
+        let v = match self {
+            Self::Change1hPct => tr.latest_change_1h,
+            Self::Change24hPct => tr.latest_change_24h,
+            Self::StepChangePct => {
+                if tr.prev_price.is_none() || tr.plot_history.len() < 2 || tr.latest_gap_reset {
+                    return None;
+                }
+                ((tr.latest_log_return_bps / 10_000.0).exp() - 1.0) * 100.0
+            }
+            Self::ChangeFromReferencePct => {
+                if !(reference_price.is_finite() && reference_price > 0.0) || tr.latest_price <= 0.0 {
+                    return None;
+                }
+                (tr.latest_price / reference_price - 1.0) * 100.0
+            }
+            Self::PriceUsd => tr.latest_price,
+            Self::VolumeVsAveragePct => {
+                let mean = tr.volume_welford.mean();
+                if tr.volume_welford.count() < 5 || mean <= 1.0 {
+                    return None;
+                }
+                (tr.latest_volume / mean - 1.0) * 100.0
+            }
+            Self::Volume24hUsd => tr.latest_volume,
+            Self::ZScore => tr.dominant_z_score(),
+        };
+        v.is_finite().then_some(v)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CustomComparator {
+    /// value ≥ threshold
+    AtLeast,
+    /// value ≤ threshold
+    AtMost,
+    /// |value| ≥ threshold (either direction)
+    AbsAtLeast,
+}
+
+impl CustomComparator {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::AtLeast => "≥",
+            Self::AtMost => "≤",
+            Self::AbsAtLeast => "|값| ≥",
+        }
+    }
+
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            Self::AtLeast => "이상 (≥)",
+            Self::AtMost => "이하 (≤)",
+            Self::AbsAtLeast => "절댓값 이상 (±)",
+        }
+    }
+
+    pub fn holds(self, value: f64, threshold: f64) -> bool {
+        match self {
+            Self::AtLeast => value >= threshold,
+            Self::AtMost => value <= threshold,
+            Self::AbsAtLeast => value.abs() >= threshold.abs(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CustomTriggerMode {
+    /// Alert once when the condition becomes true; re-arm after it turns false again.
+    OnCross,
+    /// Alert every cooldown period while the condition stays true.
+    WhileTrue,
+}
+
+impl CustomTriggerMode {
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            Self::OnCross => "돌파 시 1회",
+            Self::WhileTrue => "유지 중 반복",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomAlertRule {
+    pub id: u64,
+    pub enabled: bool,
+    /// Optional label shown in the alert title.
+    #[serde(default)]
+    pub name: String,
+    /// Comma/space separated symbols; empty = every tracked symbol.
+    pub symbol_filter: String,
+    pub metric: CustomMetric,
+    pub comparator: CustomComparator,
+    pub threshold: f64,
+    /// Only used by `CustomMetric::ChangeFromReferencePct`.
+    #[serde(default)]
+    pub reference_price: f64,
+    pub trigger: CustomTriggerMode,
+    pub cooldown_secs: u64,
+    pub use_telegram: bool,
+    pub use_discord: bool,
+    pub use_whatsapp: bool,
+}
+
+impl CustomAlertRule {
+    pub fn new(id: u64) -> Self {
+        Self {
+            id,
+            enabled: true,
+            name: String::new(),
+            symbol_filter: "BTC".into(),
+            metric: CustomMetric::Change1hPct,
+            comparator: CustomComparator::AbsAtLeast,
+            threshold: 3.0,
+            reference_price: 0.0,
+            trigger: CustomTriggerMode::OnCross,
+            cooldown_secs: 300,
+            use_telegram: true,
+            use_discord: true,
+            use_whatsapp: true,
+        }
+    }
+
+    /// Human readable condition, e.g. `BTC · 1시간 변동률 |값| ≥ 3.00%`.
+    pub fn describe(&self) -> String {
+        let target = if self.symbol_filter.trim().is_empty() {
+            "전체 종목".to_string()
+        } else {
+            self.symbol_filter.trim().to_string()
+        };
+        let thr = match self.metric {
+            CustomMetric::PriceUsd => format_price(self.threshold),
+            CustomMetric::Volume24hUsd => format_usd_compact(self.threshold),
+            CustomMetric::ZScore => format!("{:.2}σ", self.threshold),
+            _ => format!("{:.2}%", self.threshold),
+        };
+        let reference = if self.metric == CustomMetric::ChangeFromReferencePct {
+            format!(" (기준가 {})", format_price(self.reference_price))
+        } else {
+            String::new()
+        };
+        format!(
+            "{target} · {}{reference} {} {thr}",
+            self.metric.label_ko(),
+            self.comparator.symbol()
+        )
+    }
+
+    /// The watched value when the rule applies to `tr` and its condition holds.
+    pub fn matched_value(&self, tr: &AssetAnomalyTracker) -> Option<f64> {
+        if !self.enabled || !self.threshold.is_finite() {
+            return None;
+        }
+        if !matches_symbol_filter(&self.symbol_filter, &tr.symbol) {
+            return None;
+        }
+        let v = self.metric.value_of(tr, self.reference_price)?;
+        self.comparator.holds(v, self.threshold).then_some(v)
+    }
+
+    pub fn state_key(&self, tr: &AssetAnomalyTracker) -> String {
+        format!("custom:{}:{}:{}", self.id, tr.symbol, tr.source)
+    }
+
+    pub fn build_payload(&self, tr: &AssetAnomalyTracker, value: f64) -> AlertPayload {
+        let label = if self.name.trim().is_empty() {
+            self.metric.label_ko().to_string()
+        } else {
+            self.name.trim().to_string()
+        };
+        AlertPayload {
+            category: AlertCategory::Custom,
+            symbol: tr.symbol.clone(),
+            title: format!(
+                "[CMC 조건 알림] {} · {} {}",
+                tr.symbol,
+                label,
+                self.metric.format_value(value)
+            ),
+            headline: format!("설정 조건 충족: {}", self.describe()),
+            fields: vec![
+                ("현재가".into(), format_price(tr.latest_price)),
+                ("1시간 / 24시간".into(), format!("{:+.2}% / {:+.2}%", tr.latest_change_1h, tr.latest_change_24h)),
+                ("24h 거래량".into(), format_usd_compact(tr.latest_volume)),
+                ("출처".into(), tr.source.clone()),
+            ],
             timestamp_utc: Utc::now().to_rfc3339(),
-            channel: ChannelKind::WhatsApp,
-            symbol: payload.symbol.clone(),
-            title: payload.title.clone(),
-            success: false,
-            detail: format!("연결 오류: {e}"),
-        },
+        }
+    }
+}
+
+/// Edge/level trigger bookkeeping for custom rules, keyed by `CustomAlertRule::state_key`.
+#[derive(Debug, Default)]
+pub struct CustomRuleState {
+    last_matched: HashMap<String, bool>,
+}
+
+impl CustomRuleState {
+    /// Returns `true` when `rule` should fire now for the tracker identified by `key`, given
+    /// whether its condition currently `matched`. Cooldowns are applied by the caller.
+    pub fn should_fire(&mut self, key: &str, rule: &CustomAlertRule, matched: bool) -> bool {
+        let was = self.last_matched.insert(key.to_string(), matched).unwrap_or(false);
+        match rule.trigger {
+            CustomTriggerMode::OnCross => matched && !was,
+            CustomTriggerMode::WhileTrue => matched,
+        }
+    }
+
+    /// Re-arms an edge-triggered rule whose delivery failed, so the next tick retries it.
+    pub fn rearm(&mut self, key: &str) {
+        self.last_matched.remove(key);
+    }
+
+    /// Drops state of rules that were deleted or edited.
+    pub fn forget_rule(&mut self, rule_id: u64) {
+        let prefix = format!("custom:{rule_id}:");
+        self.last_matched.retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    pub fn clear(&mut self) {
+        self.last_matched.clear();
     }
 }
 
@@ -946,6 +1316,7 @@ mod tests {
                 market_type: MarketType::Cex,
                 price_usd: 108.0,
                 volume_24h_usd: 9_000_000.0,
+                aggregate: false,
             },
             MarketQuote {
                 exchange: "ThinPool".into(),
@@ -954,6 +1325,7 @@ mod tests {
                 market_type: MarketType::Dex,
                 price_usd: 109.2,
                 volume_24h_usd: 500_000.0,
+                aggregate: false,
             },
         ];
         let rep = analyze_asset_liquidity("OUSG".into(), "Ondo".into(), "RWA".into(), &quotes);
@@ -973,6 +1345,154 @@ mod tests {
 
         rule.join_mode = ConditionJoinMode::All;
         assert!(rule.evaluate(&rep).is_none());
+    }
+
+    fn tracker_with(symbol: &str, prices: &[f64]) -> AssetAnomalyTracker {
+        let mut tr = AssetAnomalyTracker::new(symbol.into(), symbol.into(), "CMC Spot".into(), 10);
+        for (i, p) in prices.iter().enumerate() {
+            let ts = format!("2026-12-05T00:{:02}:00Z", i);
+            tr.ingest(i as u64, ts, *p, 1e9, 2.5);
+        }
+        tr
+    }
+
+    #[test]
+    fn test_custom_rule_percent_threshold_and_symbol_filter() {
+        let mut tr = tracker_with("BTC", &[100_000.0, 100_100.0]);
+        tr.latest_change_1h = 5.4;
+        let mut rule = CustomAlertRule::new(1);
+        rule.metric = CustomMetric::Change1hPct;
+        rule.comparator = CustomComparator::AtLeast;
+        rule.threshold = 5.0;
+        rule.symbol_filter = "BTC".into();
+        assert_eq!(rule.matched_value(&tr), Some(5.4));
+
+        rule.threshold = 6.0;
+        assert!(rule.matched_value(&tr).is_none());
+
+        rule.threshold = 5.0;
+        rule.symbol_filter = "ETH".into();
+        assert!(rule.matched_value(&tr).is_none());
+
+        // ± form: a -5.4% move also satisfies |value| >= 5
+        rule.symbol_filter.clear();
+        rule.comparator = CustomComparator::AbsAtLeast;
+        tr.latest_change_1h = -5.4;
+        assert_eq!(rule.matched_value(&tr), Some(-5.4));
+        let payload = rule.build_payload(&tr, -5.4);
+        assert!(payload.title.contains("-5.40%"), "{}", payload.title);
+        assert_eq!(payload.category, AlertCategory::Custom);
+    }
+
+    #[test]
+    fn test_custom_rule_price_level_reference_and_step_change() {
+        let tr = tracker_with("ETH", &[3_000.0, 3_000.0, 3_150.0]);
+        let mut rule = CustomAlertRule::new(2);
+        rule.symbol_filter = "ETH".into();
+
+        rule.metric = CustomMetric::PriceUsd;
+        rule.comparator = CustomComparator::AtLeast;
+        rule.threshold = 3_100.0;
+        assert_eq!(rule.matched_value(&tr), Some(3_150.0));
+
+        rule.metric = CustomMetric::ChangeFromReferencePct;
+        rule.threshold = 10.0;
+        rule.reference_price = 0.0;
+        assert!(rule.matched_value(&tr).is_none(), "no reference price -> undefined");
+        rule.reference_price = 2_800.0; // +12.5%
+        let v = rule.matched_value(&tr).unwrap();
+        assert!((v - 12.5).abs() < 1e-9);
+
+        rule.metric = CustomMetric::StepChangePct;
+        rule.threshold = 4.9;
+        let step = rule.matched_value(&tr).unwrap();
+        assert!((step - 5.0).abs() < 1e-9, "step={step}");
+    }
+
+    #[test]
+    fn test_custom_rule_on_cross_fires_once_until_rearmed() {
+        let rule = CustomAlertRule {
+            trigger: CustomTriggerMode::OnCross,
+            ..CustomAlertRule::new(3)
+        };
+        let mut st = CustomRuleState::default();
+        assert!(st.should_fire("k", &rule, true), "first crossing fires");
+        assert!(!st.should_fire("k", &rule, true), "still above: no repeat");
+        assert!(!st.should_fire("k", &rule, false));
+        assert!(st.should_fire("k", &rule, true), "re-cross fires again");
+        st.rearm("k");
+        assert!(st.should_fire("k", &rule, true), "failed delivery re-armed");
+
+        let level = CustomAlertRule {
+            trigger: CustomTriggerMode::WhileTrue,
+            ..CustomAlertRule::new(4)
+        };
+        assert!(st.should_fire("w", &level, true));
+        assert!(st.should_fire("w", &level, true));
+    }
+
+    #[test]
+    fn test_custom_rule_roundtrips_through_settings_json() {
+        let mut rule = CustomAlertRule::new(9);
+        rule.metric = CustomMetric::VolumeVsAveragePct;
+        rule.threshold = 50.0;
+        let json = serde_json::to_string(&rule).unwrap();
+        let back: CustomAlertRule = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.metric, CustomMetric::VolumeVsAveragePct);
+        assert_eq!(back.threshold, 50.0);
+        assert!(back.describe().contains("거래량 평소 대비"));
+    }
+
+    #[test]
+    fn test_redact_secrets_masks_tokens_in_delivery_details() {
+        let mut cfg = AlertChannelsConfig::default();
+        cfg.telegram.bot_token = "123456:ABCdefGhIJKlmnoPQRstu".into();
+        cfg.discord.webhook_url = "https://discord.com/api/webhooks/42/SeCrEtWeBhOoKtOkEn".into();
+        let secrets = cfg.secret_values();
+        let leaked = "연결 오류: error sending request for url (https://api.telegram.org/bot123456:ABCdefGhIJKlmnoPQRstu/sendMessage) · https://discord.com/api/webhooks/42/SeCrEtWeBhOoKtOkEn";
+        let clean = redact_secrets(leaked, &secrets);
+        assert!(!clean.contains("ABCdefGhIJ"), "{clean}");
+        assert!(!clean.contains("SeCrEtWeBhOoKtOkEn"), "{clean}");
+    }
+
+    #[tokio::test]
+    async fn test_connection_error_detail_does_not_contain_the_request_url() {
+        // Port 9 on localhost refuses connections; the URL carries a fake bot token.
+        let http = Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let payload = AlertPayload::sample_test("Telegram", "BTC");
+        let (rec, retry) = send_once(
+            ChannelKind::Telegram,
+            &payload,
+            &[],
+            http.post("http://127.0.0.1:9/botFAKE_TOKEN_SHOULD_NOT_LEAK/sendMessage"),
+        )
+        .await;
+        assert!(!rec.success);
+        assert!(!rec.detail.contains("FAKE_TOKEN_SHOULD_NOT_LEAK"), "{}", rec.detail);
+        assert!(retry.is_some(), "connection errors are retried");
+    }
+
+    #[test]
+    fn test_retry_policy_only_for_transient_failures() {
+        assert!(retry_delay(400, None, r#"{"ok":false}"#).is_none());
+        assert!(retry_delay(401, None, "").is_none());
+        assert_eq!(retry_delay(502, None, ""), Some(Duration::from_millis(800)));
+        let tg = retry_delay(429, None, r#"{"ok":false,"parameters":{"retry_after":3}}"#);
+        assert_eq!(tg, Some(Duration::from_secs(3)));
+        let dc = retry_delay(429, None, r#"{"retry_after":0.5}"#);
+        assert_eq!(dc, Some(Duration::from_millis(500)));
+        let capped = retry_delay(429, Some(120.0), "");
+        assert_eq!(capped, Some(MAX_RETRY_WAIT));
+    }
+
+    #[test]
+    fn test_whatsapp_template_param_is_single_line() {
+        let p = template_param_text("[제목]\n본문  줄\n\n• 필드:    값\t끝");
+        assert!(!p.contains('\n') && !p.contains('\t') && !p.contains("  "), "{p}");
+        assert!(p.contains("[제목] · 본문 줄 · • 필드: 값 끝"), "{p}");
     }
 
     #[test]

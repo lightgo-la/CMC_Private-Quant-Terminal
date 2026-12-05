@@ -25,6 +25,12 @@ pub struct MarketQuote {
     pub market_type: MarketType,
     pub price_usd: f64,
     pub volume_24h_usd: f64,
+    /// Synthetic residual bucket (e.g. "Other Global CEXs") built from CMC totals rather than an
+    /// identifiable venue. Counted in total volume but excluded from HHI, spread and box-plot stats,
+    /// because one bucket standing for many venues would fake concentration, and its price is the
+    /// CMC reference rather than an observed venue price.
+    #[serde(default)]
+    pub aggregate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +92,24 @@ pub struct HhiMetrics {
     pub top1_share_pct: f64,
     pub top3_share_pct: f64,
     pub grade: ConcentrationGrade,
+    /// Share (%) of total 24h volume attributed to identified venues. HHI is computed over those
+    /// venues only (residual volume treated as fragmented), so it is a lower bound whose
+    /// reliability falls with coverage.
+    #[serde(default = "full_coverage")]
+    pub coverage_pct: f64,
+}
+
+fn full_coverage() -> f64 {
+    100.0
+}
+
+/// Below this identified-volume coverage the HHI lower bound is not trusted for alerts/risk.
+pub const MIN_HHI_COVERAGE_PCT: f64 = 50.0;
+
+impl HhiMetrics {
+    pub fn is_reliable(&self) -> bool {
+        self.coverage_pct >= MIN_HHI_COVERAGE_PCT
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +135,8 @@ pub struct MarketShareRow {
     pub share_pct: f64,
     pub hhi_contrib_10000: f64,
     pub vwap_dev_bps: f64,
+    #[serde(default)]
+    pub aggregate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,9 +255,8 @@ pub fn analyze_asset_liquidity(
         .collect();
 
     let total_volume: f64 = valid_quotes.iter().map(|q| q.volume_24h_usd).sum();
-    let market_count = valid_quotes.len();
 
-    if market_count == 0 || total_volume <= 0.0 {
+    if valid_quotes.is_empty() || total_volume <= 0.0 {
         let empty_p = compute_percentiles(&[]);
         return AssetLiquidityReport {
             symbol,
@@ -246,6 +271,7 @@ pub fn analyze_asset_liquidity(
                 top1_share_pct: 0.0,
                 top3_share_pct: 0.0,
                 grade: ConcentrationGrade::HighlyConcentrated,
+                coverage_pct: 0.0,
             },
             spread: SpreadMetrics {
                 min_price: 0.0,
@@ -265,14 +291,27 @@ pub fn analyze_asset_liquidity(
         };
     }
 
-    let prices: Vec<f64> = valid_quotes.iter().map(|q| q.price_usd).collect();
+    // Identified venues carry observed prices and concentration; aggregate residual buckets only
+    // contribute to total volume. If no venue is identified, fall back to every quote so the
+    // report still shows the CMC reference price (market_count then reports 0 venues).
+    let identified: Vec<&MarketQuote> = valid_quotes.iter().copied().filter(|q| !q.aggregate).collect();
+    let price_basis: Vec<&MarketQuote> = if identified.is_empty() {
+        valid_quotes.clone()
+    } else {
+        identified.clone()
+    };
+    let identified_volume: f64 = identified.iter().map(|q| q.volume_24h_usd).sum();
+    let coverage_pct = (identified_volume / total_volume * 100.0).clamp(0.0, 100.0);
+
+    let prices: Vec<f64> = price_basis.iter().map(|q| q.price_usd).collect();
     let price_percentiles = compute_percentiles(&prices);
 
-    let vwap = valid_quotes
+    let basis_volume: f64 = price_basis.iter().map(|q| q.volume_24h_usd).sum();
+    let vwap = price_basis
         .iter()
         .map(|q| q.price_usd * q.volume_24h_usd)
         .sum::<f64>()
-        / total_volume;
+        / basis_volume;
 
     let mut rows: Vec<MarketShareRow> = valid_quotes
         .iter()
@@ -292,8 +331,9 @@ pub fn analyze_asset_liquidity(
                 price_usd: q.price_usd,
                 volume_24h_usd: q.volume_24h_usd,
                 share_pct,
-                hhi_contrib_10000: share_pct * share_pct,
+                hhi_contrib_10000: if q.aggregate { 0.0 } else { share_pct * share_pct },
                 vwap_dev_bps,
+                aggregate: q.aggregate,
             }
         })
         .collect();
@@ -303,8 +343,10 @@ pub fn analyze_asset_liquidity(
     let hhi_10000: f64 = rows.iter().map(|r| r.hhi_contrib_10000).sum();
     let hhi_unit = hhi_10000 / 10_000.0;
     let effective_markets = if hhi_unit > 1e-12 { 1.0 / hhi_unit } else { 0.0 };
-    let top1_share_pct = rows.first().map(|r| r.share_pct).unwrap_or(0.0);
-    let top3_share_pct: f64 = rows.iter().take(3).map(|r| r.share_pct).sum();
+    let mut venue_rows = rows.iter().filter(|r| !r.aggregate);
+    let top1_share_pct = venue_rows.next().map(|r| r.share_pct).unwrap_or(0.0);
+    let top3_share_pct: f64 = top1_share_pct + venue_rows.take(2).map(|r| r.share_pct).sum::<f64>();
+    let market_count = identified.len();
 
     let grade = if hhi_10000 < 1500.0 {
         ConcentrationGrade::Competitive
@@ -335,10 +377,19 @@ pub fn analyze_asset_liquidity(
         0.0
     };
 
-    let dev_bps: Vec<f64> = rows.iter().map(|r| r.vwap_dev_bps).collect();
+    let dev_bps: Vec<f64> = rows
+        .iter()
+        .filter(|r| !r.aggregate || identified.is_empty())
+        .map(|r| r.vwap_dev_bps)
+        .collect();
     let deviation_bps_percentiles = compute_percentiles(&dev_bps);
 
-    let hhi_risk = ((hhi_10000 - 1000.0) / 5000.0).clamp(0.0, 1.0) * 100.0;
+    // A low-coverage HHI is only a loose lower bound: score it neutrally instead of as "safe".
+    let hhi_risk = if coverage_pct >= MIN_HHI_COVERAGE_PCT {
+        ((hhi_10000 - 1000.0) / 5000.0).clamp(0.0, 1.0) * 100.0
+    } else {
+        50.0
+    };
     let spread_risk = (spread_bps / 150.0).clamp(0.0, 1.0) * 100.0;
     let depth_risk = if market_count >= 8 {
         0.0
@@ -370,6 +421,7 @@ pub fn analyze_asset_liquidity(
             top1_share_pct,
             top3_share_pct,
             grade,
+            coverage_pct,
         },
         spread: SpreadMetrics {
             min_price,
@@ -403,6 +455,7 @@ mod tests {
                 market_type: MarketType::Cex,
                 price_usd: 2650.0 + i as f64,
                 volume_24h_usd: 1_000_000.0,
+                aggregate: false,
             })
             .collect();
         let report = analyze_asset_liquidity(
@@ -426,6 +479,7 @@ mod tests {
             market_type: MarketType::Dex,
             price_usd: 108.50,
             volume_24h_usd: 5_000_000.0,
+            aggregate: false,
         }];
         let report = analyze_asset_liquidity(
             "OUSG".into(),
@@ -446,12 +500,63 @@ mod tests {
             market_type: MarketType::Dex,
             price_usd: 1.0,
             volume_24h_usd: 0.0,
+            aggregate: false,
         }];
         let report =
             analyze_asset_liquidity("DEAD".into(), "Dead".into(), "RWA".into(), &zero_quotes);
         assert_eq!(report.market_count, 0);
         assert_eq!(report.risk_level, RiskLevel::Critical);
         assert_eq!(report.hhi.grade, ConcentrationGrade::HighlyConcentrated);
+    }
+
+    fn venue(ex: &str, price: f64, vol: f64, aggregate: bool) -> MarketQuote {
+        MarketQuote {
+            exchange: ex.into(),
+            chain: "CEX".into(),
+            pair: "ETH/USD".into(),
+            market_type: MarketType::Cex,
+            price_usd: price,
+            volume_24h_usd: vol,
+            aggregate,
+        }
+    }
+
+    #[test]
+    fn test_residual_buckets_do_not_fake_concentration_or_spread() {
+        // Numbers of the reconcile unit test: Binance 6B, Bybit 3B, 3 DEX pools 0.85B,
+        // plus residual buckets "Other Global CEXs" 6B and "Other On-Chain DEXs" 0.65B.
+        let quotes = vec![
+            venue("Binance", 3401.2, 6.0e9, false),
+            venue("Bybit", 3399.4, 3.0e9, false),
+            venue("uni-a", 3402.5, 0.40e9, false),
+            venue("uni-b", 3403.0, 0.25e9, false),
+            venue("uni-c", 3398.8, 0.20e9, false),
+            venue("Other Global CEXs", 3400.0, 6.0e9, true),
+            venue("Other On-Chain DEXs", 3400.0, 0.65e9, true),
+        ];
+        let rep = analyze_asset_liquidity("ETH".into(), "Ethereum".into(), "Bench".into(), &quotes);
+        // Old behaviour scored the residual bucket as a 36% venue: HHI ~3000 "highly concentrated".
+        assert!(rep.hhi.hhi_10000 < 2500.0, "hhi={}", rep.hhi.hhi_10000);
+        assert_eq!(rep.hhi.grade, ConcentrationGrade::Moderate);
+        assert!((rep.hhi.coverage_pct - 9.85 / 16.5 * 100.0).abs() < 1e-6);
+        assert!(rep.hhi.is_reliable());
+        assert_eq!(rep.market_count, 5, "only identified venues count as markets");
+        assert!((rep.total_volume_24h - 16.5e9).abs() < 1.0, "total volume is conserved");
+        assert!((rep.hhi.top1_share_pct - 6.0 / 16.5 * 100.0).abs() < 1e-9);
+        assert_eq!(rep.market_rows.iter().filter(|r| r.aggregate).count(), 2);
+        // Box plot / outliers only over venue prices.
+        assert_eq!(rep.deviation_bps_percentiles.outliers.len(), 0);
+    }
+
+    #[test]
+    fn test_aggregate_only_asset_has_no_reliable_hhi_and_no_venues() {
+        let quotes = vec![venue("CMC CEX Aggregate", 2650.0, 5.0e7, true)];
+        let rep = analyze_asset_liquidity("XAUT".into(), "Tether Gold".into(), "RWA".into(), &quotes);
+        assert_eq!(rep.market_count, 0);
+        assert_eq!(rep.hhi.coverage_pct, 0.0);
+        assert!(!rep.hhi.is_reliable());
+        assert!((rep.spread.vwap - 2650.0).abs() < 1e-9, "reference price still shown");
+        assert_eq!(rep.spread.spread_bps, 0.0);
     }
 
     #[test]

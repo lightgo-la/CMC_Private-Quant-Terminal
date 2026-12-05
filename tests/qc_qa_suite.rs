@@ -89,8 +89,9 @@ fn qc_01_welford_online_2500_cases() {
         assert!(w.variance() >= 0.0 && w.variance().is_finite());
         assert!(w.min().unwrap() <= w.mean() + 1e-6);
         assert!(w.max().unwrap() >= w.mean() - 1e-6);
-        // Verify O(1) memory footprint invariant of WelfordStats
-        assert!(std::mem::size_of::<WelfordStats>() <= 64);
+        // Verify O(1) memory footprint invariant of WelfordStats: fixed fields plus the
+        // regime-shift ring buffer, which never holds more than REGIME_SHIFT_STREAK values.
+        assert!(std::mem::size_of::<WelfordStats>() <= 128);
 
         passed += 1;
     }
@@ -197,6 +198,7 @@ fn qc_03_hhi_and_spread_2500_cases() {
                 },
                 price_usd: (base_price * (1.0 + dev)).max(1e-6),
                 volume_24h_usd: vol,
+                aggregate: false,
             });
         }
 
@@ -209,6 +211,7 @@ fn qc_03_hhi_and_spread_2500_cases() {
                 market_type: MarketType::Dex,
                 price_usd: f64::NAN,
                 volume_24h_usd: 1_000.0,
+                aggregate: false,
             });
             quotes.push(MarketQuote {
                 exchange: "BadInf".into(),
@@ -217,6 +220,7 @@ fn qc_03_hhi_and_spread_2500_cases() {
                 market_type: MarketType::Dex,
                 price_usd: 100.0,
                 volume_24h_usd: f64::INFINITY,
+                aggregate: false,
             });
             quotes.push(MarketQuote {
                 exchange: "NegPrice".into(),
@@ -225,6 +229,7 @@ fn qc_03_hhi_and_spread_2500_cases() {
                 market_type: MarketType::Dex,
                 price_usd: -5.0,
                 volume_24h_usd: 5_000.0,
+                aggregate: false,
             });
         }
 
@@ -765,6 +770,7 @@ impl MarketSimulator {
                     market_type: mt,
                     price_usd: base * (1.0 + rng.gen_range(-0.0015..0.0015)),
                     volume_24h_usd: vol * rng.gen_range(0.9..1.1),
+                    aggregate: false,
                 })
                 .collect();
                 AssetMarketsSnapshot {

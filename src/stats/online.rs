@@ -5,6 +5,28 @@ const WARMUP_MIN_SAMPLES: u64 = 5;
 const RETURN_WARMUP_MIN_SAMPLES: u64 = 4;
 pub const WINSORIZE_CLIP_SIGMA: f64 = 3.8;
 
+/// Consecutive same-side breaches of the Winsorization band that are treated as a level shift
+/// (regime change) rather than a glitch: the baseline is then re-seeded from those samples so an
+/// alarm cannot persist forever after the market moves to a new level.
+pub const REGIME_SHIFT_STREAK: usize = 5;
+
+/// Effective memory of the long ("cumulative") baselines. After this many samples the Welford
+/// accumulator switches to exponential forgetting with alpha = 1 / cap (about one day at 60s).
+pub const LONG_MEMORY_SAMPLES: u64 = 1_440;
+
+/// Returns and volume changes are normalized to this sampling interval (`x * sqrt(ref / dt)`), so
+/// baselines stay comparable when the poll interval changes (credit budget stretch, CMC cadence).
+pub const REFERENCE_INTERVAL_SECS: f64 = 60.0;
+
+/// A sample interval longer than `GAP_FACTOR` x the typical interval (and at least
+/// `MIN_GAP_SECS`) breaks continuity — pause/resume, minimized window, restart after hours —
+/// so no return / volume change is computed across it.
+pub const GAP_FACTOR: f64 = 5.0;
+pub const MIN_GAP_SECS: f64 = 180.0;
+
+/// Bump when the meaning of persisted tracker statistics changes (see `migrate_after_load`).
+pub const TRACKER_STATS_VERSION: u32 = 2;
+
 /// Single-pass O(1) online mean and sample variance accumulator (Welford's method).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WelfordStats {
@@ -13,6 +35,13 @@ pub struct WelfordStats {
     m2: f64,
     min: f64,
     max: f64,
+    /// 0 = unbounded memory; otherwise exponential forgetting once `count` reaches it.
+    #[serde(default)]
+    memory_cap: u64,
+    #[serde(default)]
+    clip_streak: i32,
+    #[serde(default)]
+    recent_raw: VecDeque<f64>,
 }
 
 impl Default for WelfordStats {
@@ -29,7 +58,31 @@ impl WelfordStats {
             m2: 0.0,
             min: f64::INFINITY,
             max: f64::NEG_INFINITY,
+            memory_cap: 0,
+            clip_streak: 0,
+            recent_raw: VecDeque::new(),
         }
+    }
+
+    pub fn with_memory_cap(cap: u64) -> Self {
+        let mut s = Self::new();
+        s.memory_cap = cap;
+        s
+    }
+
+    /// Bounds the effective sample memory; an accumulator already past `cap` keeps its
+    /// mean/variance and continues with exponential forgetting.
+    pub fn set_memory_cap(&mut self, cap: u64) {
+        self.memory_cap = cap;
+        if cap >= 2 && self.count > cap {
+            let var = self.variance();
+            self.count = cap;
+            self.m2 = var * (cap - 1) as f64;
+        }
+    }
+
+    pub fn memory_cap(&self) -> u64 {
+        self.memory_cap
     }
 
     pub fn count(&self) -> u64 {
@@ -83,6 +136,9 @@ impl WelfordStats {
     /// Evaluates the true (unclipped) Z-score against the prior baseline, then updates
     /// the accumulator with a Winsorized value (`±clip_sigma * std`) to prevent single-tick
     /// flash spikes from inflating baseline variance (variance masking).
+    ///
+    /// `REGIME_SHIFT_STREAK` consecutive breaches on the same side are a level shift, not a
+    /// glitch: the baseline is re-seeded from those raw samples so the alarm does not persist.
     pub fn update_winsorized_and_zscore(
         &mut self,
         value: f64,
@@ -92,11 +148,22 @@ impl WelfordStats {
         if !value.is_finite() {
             return 0.0;
         }
+        push_recent(&mut self.recent_raw, value);
         let sd = self.std_dev();
         if self.count >= warmup_min_samples && sd > 1e-12 {
             let prior_mean = self.mean;
             let raw_z = (value - prior_mean) / sd;
             let max_dev = clip_sigma.max(1.5) * sd;
+            self.clip_streak = next_clip_streak(self.clip_streak, value - prior_mean, max_dev);
+            if self.clip_streak.unsigned_abs() as usize >= REGIME_SHIFT_STREAK {
+                let reseed: Vec<f64> = self.recent_raw.iter().copied().collect();
+                let cap = self.memory_cap;
+                *self = Self::with_memory_cap(cap);
+                for v in reseed {
+                    self.update(v);
+                }
+                return raw_z;
+            }
             let clean_val = value.clamp(prior_mean - max_dev, prior_mean + max_dev);
             self.update(clean_val);
             if value < self.min {
@@ -107,6 +174,7 @@ impl WelfordStats {
             }
             raw_z
         } else {
+            self.clip_streak = 0;
             self.update(value);
             0.0
         }
@@ -116,11 +184,21 @@ impl WelfordStats {
         if !value.is_finite() {
             return;
         }
-        self.count += 1;
-        let delta = value - self.mean;
-        self.mean += delta / self.count as f64;
-        let delta2 = value - self.mean;
-        self.m2 += delta * delta2;
+        if self.memory_cap >= 2 && self.count >= self.memory_cap {
+            // Exponentially weighted mean/variance (West 1979) with alpha = 1 / cap.
+            let alpha = 1.0 / self.memory_cap as f64;
+            let var = self.variance();
+            let delta = value - self.mean;
+            self.mean += alpha * delta;
+            let new_var = (1.0 - alpha) * (var + alpha * delta * delta);
+            self.m2 = new_var * (self.count - 1) as f64;
+        } else {
+            self.count += 1;
+            let delta = value - self.mean;
+            self.mean += delta / self.count as f64;
+            let delta2 = value - self.mean;
+            self.m2 += delta * delta2;
+        }
         if value < self.min {
             self.min = value;
         }
@@ -130,7 +208,28 @@ impl WelfordStats {
     }
 
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self::with_memory_cap(self.memory_cap);
+    }
+}
+
+fn push_recent(buf: &mut VecDeque<f64>, value: f64) {
+    buf.push_back(value);
+    while buf.len() > REGIME_SHIFT_STREAK {
+        buf.pop_front();
+    }
+}
+
+/// Signed count of consecutive same-side breaches of `±max_dev` (0 when inside the band).
+fn next_clip_streak(streak: i32, deviation: f64, max_dev: f64) -> i32 {
+    if deviation.abs() <= max_dev {
+        0
+    } else {
+        let side = if deviation > 0.0 { 1 } else { -1 };
+        if streak.signum() == side {
+            streak + side
+        } else {
+            side
+        }
     }
 }
 
@@ -141,6 +240,10 @@ pub struct RollingStats {
     buffer: VecDeque<f64>,
     last_mean: f64,
     last_std: f64,
+    #[serde(default)]
+    clip_streak: i32,
+    #[serde(default)]
+    recent_raw: VecDeque<f64>,
 }
 
 impl RollingStats {
@@ -151,6 +254,8 @@ impl RollingStats {
             buffer: VecDeque::with_capacity(clamped + 1),
             last_mean: 0.0,
             last_std: 0.0,
+            clip_streak: 0,
+            recent_raw: VecDeque::new(),
         }
     }
 
@@ -211,9 +316,19 @@ impl RollingStats {
         if !value.is_finite() {
             return 0.0;
         }
+        push_recent(&mut self.recent_raw, value);
         if self.buffer.len() >= warmup_min_samples && self.last_std > 1e-12 {
             let raw_z = (value - self.last_mean) / self.last_std;
             let max_dev = clip_sigma.max(1.5) * self.last_std;
+            self.clip_streak =
+                next_clip_streak(self.clip_streak, value - self.last_mean, max_dev);
+            if self.clip_streak.unsigned_abs() as usize >= REGIME_SHIFT_STREAK {
+                // Level shift: restart the window from the post-shift raw samples.
+                self.buffer = self.recent_raw.clone();
+                self.clip_streak = 0;
+                self.recompute();
+                return raw_z;
+            }
             let clean_val = value.clamp(self.last_mean - max_dev, self.last_mean + max_dev);
             self.buffer.push_back(clean_val);
             if self.buffer.len() > self.window_size {
@@ -279,6 +394,8 @@ impl RollingStats {
         self.buffer.clear();
         self.last_mean = 0.0;
         self.last_std = 0.0;
+        self.clip_streak = 0;
+        self.recent_raw.clear();
     }
 }
 
@@ -297,6 +414,9 @@ pub struct TickMetricPoint {
     pub welford_price_z: f64,
     pub rolling_price_z: f64,
     pub max_abs_z: f64,
+    /// Upstream sample instant (ms since epoch) used for interval normalization and gap checks.
+    #[serde(default)]
+    pub sample_epoch_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,8 +434,8 @@ impl DominantChannel {
 
     pub fn label_ko(self) -> &'static str {
         match self {
-            Self::WelfordVolume => "누적 로그거래량 Z",
-            Self::RollingVolume => "최근 로그거래량 Z",
+            Self::WelfordVolume => "누적 거래량 변화 Z",
+            Self::RollingVolume => "최근 거래량 변화 Z",
             Self::WelfordPrice => "누적 수익률 Z",
             Self::RollingPrice => "최근 수익률 Z",
         }
@@ -370,6 +490,26 @@ pub struct AssetAnomalyTracker {
     pub plot_history: VecDeque<TickMetricPoint>,
     last_upstream_updated_at: Option<String>,
     max_plot_points: usize,
+    #[serde(default)]
+    pub prev_volume: Option<f64>,
+    #[serde(default)]
+    pub prev_sample_epoch_ms: Option<i64>,
+    /// Exponentially smoothed sampling interval (seconds) used for gap detection.
+    #[serde(default)]
+    pub typical_gap_secs: Option<f64>,
+    /// True when the latest sample followed a continuity gap (no return/volume Z computed).
+    #[serde(default)]
+    pub latest_gap_reset: bool,
+    #[serde(default)]
+    pub latest_change_1h: f64,
+    /// Latest 24h volume change in log points x 100 (≈ %), interval-normalized.
+    #[serde(default)]
+    pub latest_volume_change_pct: f64,
+    /// Wall-clock seconds when this symbol last appeared in a feed (for pruning stale trackers).
+    #[serde(default)]
+    pub last_seen_epoch_secs: i64,
+    #[serde(default)]
+    pub stats_version: u32,
 }
 
 fn default_rolling_stats() -> RollingStats {
@@ -406,7 +546,52 @@ impl AssetAnomalyTracker {
             plot_history: VecDeque::with_capacity(128),
             last_upstream_updated_at: None,
             max_plot_points: 120,
+            prev_volume: None,
+            prev_sample_epoch_ms: None,
+            typical_gap_secs: None,
+            latest_gap_reset: false,
+            latest_change_1h: 0.0,
+            latest_volume_change_pct: 0.0,
+            last_seen_epoch_secs: 0,
+            stats_version: TRACKER_STATS_VERSION,
         }
+        .with_bounded_memory()
+    }
+
+    fn with_bounded_memory(mut self) -> Self {
+        self.apply_memory_caps();
+        self
+    }
+
+    fn apply_memory_caps(&mut self) {
+        self.volume_welford.set_memory_cap(LONG_MEMORY_SAMPLES);
+        self.log_vol_welford.set_memory_cap(LONG_MEMORY_SAMPLES);
+        self.price_welford.set_memory_cap(LONG_MEMORY_SAMPLES);
+        self.return_welford.set_memory_cap(LONG_MEMORY_SAMPLES);
+    }
+
+    /// Upgrades a tracker restored from an older snapshot. Version < 2 stored the *level* of
+    /// ln(24h volume) and un-normalized per-poll returns in the Z baselines; those baselines are
+    /// incompatible with interval-normalized changes, so they are reset (USD-level bands and
+    /// plot history are kept). Also re-applies bounded memory to every long baseline.
+    pub fn migrate_after_load(&mut self) {
+        if self.stats_version < TRACKER_STATS_VERSION {
+            let window = self.log_vol_rolling.window_size();
+            self.log_vol_welford = WelfordStats::new();
+            self.log_vol_rolling = RollingStats::new(window);
+            self.return_welford = WelfordStats::new();
+            self.return_rolling = RollingStats::new(window);
+            self.prev_price = None;
+            self.prev_volume = None;
+            self.prev_sample_epoch_ms = None;
+            self.typical_gap_secs = None;
+            self.stats_version = TRACKER_STATS_VERSION;
+        }
+        self.apply_memory_caps();
+    }
+
+    pub fn mark_seen(&mut self, now_epoch_secs: i64) {
+        self.last_seen_epoch_secs = now_epoch_secs;
     }
 
     /// Rebuilds rolling statistics and historical plot series immediately when the user
@@ -420,6 +605,9 @@ impl AssetAnomalyTracker {
         let warmup = WARMUP_MIN_SAMPLES as usize;
         let ret_warmup = RETURN_WARMUP_MIN_SAMPLES as usize;
         let mut prev_p: Option<f64> = None;
+        let mut prev_v: Option<f64> = None;
+        let mut prev_ms: Option<i64> = None;
+        let mut typical: Option<f64> = None;
         let mut last_rob_v = 0.0;
         let mut last_rob_p = 0.0;
 
@@ -435,21 +623,28 @@ impl AssetAnomalyTracker {
                 WINSORIZE_CLIP_SIGMA,
             );
 
-            let log_v = pt.volume_24h_usd.max(1e-9).ln();
-            last_rob_v = log_vol_r.mad_zscore(log_v, warmup);
-            let rv_z =
-                log_vol_r.update_winsorized_and_zscore(log_v, warmup, WINSORIZE_CLIP_SIGMA);
+            let step = sample_step(prev_ms, pt.sample_epoch_ms, &mut typical);
+            if pt.sample_epoch_ms.is_some() {
+                prev_ms = pt.sample_epoch_ms;
+            }
 
-            let rp_z = if let Some(pp) = prev_p {
-                if pp > 1e-12 && pt.price_usd > 1e-12 {
-                    let ret_bps = (pt.price_usd / pp).ln() * 10_000.0;
+            let rv_z = match prev_v {
+                Some(pv) if !step.gap && pv > 0.0 && pt.volume_24h_usd > 0.0 => {
+                    let d = (pt.volume_24h_usd / pv).ln() * step.scale;
+                    last_rob_v = log_vol_r.mad_zscore(d, warmup);
+                    log_vol_r.update_winsorized_and_zscore(d, warmup, WINSORIZE_CLIP_SIGMA)
+                }
+                _ => 0.0,
+            };
+            prev_v = Some(pt.volume_24h_usd);
+
+            let rp_z = match prev_p {
+                Some(pp) if !step.gap && pp > 1e-12 && pt.price_usd > 1e-12 => {
+                    let ret_bps = (pt.price_usd / pp).ln() * 10_000.0 * step.scale;
                     last_rob_p = ret_r.mad_zscore(ret_bps, ret_warmup);
                     ret_r.update_winsorized_and_zscore(ret_bps, ret_warmup, WINSORIZE_CLIP_SIGMA)
-                } else {
-                    0.0
                 }
-            } else {
-                0.0
+                _ => 0.0,
             };
             prev_p = Some(pt.price_usd);
 
@@ -553,8 +748,14 @@ impl AssetAnomalyTracker {
         self.anomaly_count = 0;
         self.last_upstream_updated_at = None;
         self.plot_history.clear();
+        self.prev_volume = None;
+        self.prev_sample_epoch_ms = None;
+        self.typical_gap_secs = None;
+        self.latest_gap_reset = false;
+        self.latest_volume_change_pct = 0.0;
     }
 
+    /// Ingests a sample whose sampling instant is taken from `timestamp_utc`.
     pub fn ingest(
         &mut self,
         tick_index: u64,
@@ -563,7 +764,38 @@ impl AssetAnomalyTracker {
         volume_24h_usd: f64,
         z_threshold: f64,
     ) -> TickMetricPoint {
-        // Maintain Winsorized USD-scale baselines for chart bands and USD KPI readouts
+        self.ingest_sample(
+            tick_index,
+            timestamp_utc,
+            None,
+            price_usd,
+            volume_24h_usd,
+            z_threshold,
+        )
+    }
+
+    /// Ingests one sample. `sample_time_utc` (the upstream `last_updated`, if known) is the
+    /// instant used for interval normalization and gap detection; `timestamp_utc` is the local
+    /// receive time shown in charts and used when no upstream instant is given.
+    pub fn ingest_sample(
+        &mut self,
+        tick_index: u64,
+        timestamp_utc: String,
+        sample_time_utc: Option<&str>,
+        price_usd: f64,
+        volume_24h_usd: f64,
+        z_threshold: f64,
+    ) -> TickMetricPoint {
+        let sample_ms = sample_time_utc
+            .and_then(parse_epoch_ms)
+            .or_else(|| parse_epoch_ms(&timestamp_utc));
+        let step = sample_step(self.prev_sample_epoch_ms, sample_ms, &mut self.typical_gap_secs);
+        if sample_ms.is_some() {
+            self.prev_sample_epoch_ms = sample_ms;
+        }
+        self.latest_gap_reset = step.gap;
+
+        // Winsorized USD-scale baselines for chart bands and USD KPI readouts
         let _ = self.volume_welford.update_winsorized_and_zscore(
             volume_24h_usd,
             WARMUP_MIN_SAMPLES,
@@ -585,48 +817,59 @@ impl AssetAnomalyTracker {
             WINSORIZE_CLIP_SIGMA,
         );
 
-        // Log-Volume Z-scores (skewness-stabilized + Winsorized against variance masking)
-        let log_vol = volume_24h_usd.max(1e-9).ln();
-        let robust_vol_z = self
-            .log_vol_rolling
-            .mad_zscore(log_vol, WARMUP_MIN_SAMPLES as usize);
-        let welford_vol_z = self.log_vol_welford.update_winsorized_and_zscore(
-            log_vol,
-            WARMUP_MIN_SAMPLES,
-            WINSORIZE_CLIP_SIGMA,
-        );
-        let rolling_vol_z = self.log_vol_rolling.update_winsorized_and_zscore(
-            log_vol,
-            WARMUP_MIN_SAMPLES as usize,
-            WINSORIZE_CLIP_SIGMA,
-        );
+        // Volume channel: interval-normalized change of ln(24h volume). The 24h figure is a
+        // sliding sum, so its *level* drifts through the day; its change reacts the moment a
+        // burst lands and returns to ~0 afterwards instead of alarming for hours.
+        let (vol_change, welford_vol_z, rolling_vol_z, robust_vol_z) = match self.prev_volume {
+            Some(pv) if !step.gap && pv > 0.0 && volume_24h_usd > 0.0 => {
+                let d = (volume_24h_usd / pv).ln() * step.scale;
+                let rob = self
+                    .log_vol_rolling
+                    .mad_zscore(d, WARMUP_MIN_SAMPLES as usize);
+                let wz = self.log_vol_welford.update_winsorized_and_zscore(
+                    d,
+                    WARMUP_MIN_SAMPLES,
+                    WINSORIZE_CLIP_SIGMA,
+                );
+                let rz = self.log_vol_rolling.update_winsorized_and_zscore(
+                    d,
+                    WARMUP_MIN_SAMPLES as usize,
+                    WINSORIZE_CLIP_SIGMA,
+                );
+                (d, wz, rz, rob)
+            }
+            _ => (0.0, 0.0, 0.0, 0.0),
+        };
+        if volume_24h_usd.is_finite() && volume_24h_usd > 0.0 {
+            self.prev_volume = Some(volume_24h_usd);
+        }
 
-        // Stationary Log-Return Z-scores (`ln(P_t / P_{t-1}) * 10_000` bps + Winsorized gating)
-        let (log_ret_bps, welford_price_z, rolling_price_z, robust_price_z) =
-            if let Some(prev_p) = self.prev_price {
-                if prev_p > 1e-12 && price_usd > 1e-12 {
-                    let ret_bps = (price_usd / prev_p).ln() * 10_000.0;
-                    let rob_p = self
-                        .return_rolling
-                        .mad_zscore(ret_bps, RETURN_WARMUP_MIN_SAMPLES as usize);
-                    let wz = self.return_welford.update_winsorized_and_zscore(
-                        ret_bps,
-                        RETURN_WARMUP_MIN_SAMPLES,
-                        WINSORIZE_CLIP_SIGMA,
-                    );
-                    let rz = self.return_rolling.update_winsorized_and_zscore(
-                        ret_bps,
-                        RETURN_WARMUP_MIN_SAMPLES as usize,
-                        WINSORIZE_CLIP_SIGMA,
-                    );
-                    (ret_bps, wz, rz, rob_p)
-                } else {
-                    (0.0, 0.0, 0.0, 0.0)
-                }
-            } else {
-                (0.0, 0.0, 0.0, 0.0)
-            };
-        self.prev_price = Some(price_usd);
+        // Price channel: interval-normalized log return in bps.
+        let (log_ret_bps, welford_price_z, rolling_price_z, robust_price_z) = match self.prev_price
+        {
+            Some(prev_p) if !step.gap && prev_p > 1e-12 && price_usd > 1e-12 => {
+                let raw_bps = (price_usd / prev_p).ln() * 10_000.0;
+                let ret_bps = raw_bps * step.scale;
+                let rob_p = self
+                    .return_rolling
+                    .mad_zscore(ret_bps, RETURN_WARMUP_MIN_SAMPLES as usize);
+                let wz = self.return_welford.update_winsorized_and_zscore(
+                    ret_bps,
+                    RETURN_WARMUP_MIN_SAMPLES,
+                    WINSORIZE_CLIP_SIGMA,
+                );
+                let rz = self.return_rolling.update_winsorized_and_zscore(
+                    ret_bps,
+                    RETURN_WARMUP_MIN_SAMPLES as usize,
+                    WINSORIZE_CLIP_SIGMA,
+                );
+                (raw_bps, wz, rz, rob_p)
+            }
+            _ => (0.0, 0.0, 0.0, 0.0),
+        };
+        if price_usd.is_finite() && price_usd > 0.0 {
+            self.prev_price = Some(price_usd);
+        }
 
         let max_abs_z = welford_vol_z
             .abs()
@@ -637,6 +880,7 @@ impl AssetAnomalyTracker {
         self.latest_price = price_usd;
         self.latest_volume = volume_24h_usd;
         self.latest_log_return_bps = log_ret_bps;
+        self.latest_volume_change_pct = vol_change * 100.0;
         self.latest_robust_vol_z = robust_vol_z;
         self.latest_robust_price_z = robust_price_z;
         self.latest_welford_vol_z = welford_vol_z;
@@ -663,6 +907,7 @@ impl AssetAnomalyTracker {
             welford_price_z,
             rolling_price_z,
             max_abs_z,
+            sample_epoch_ms: sample_ms,
         };
 
         self.plot_history.push_back(point.clone());
@@ -670,6 +915,45 @@ impl AssetAnomalyTracker {
             self.plot_history.pop_front();
         }
         point
+    }
+}
+
+fn parse_epoch_ms(ts: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(ts.trim())
+        .ok()
+        .map(|d| d.timestamp_millis())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SampleStep {
+    /// Multiplier `sqrt(REFERENCE_INTERVAL_SECS / dt)`; 1.0 when the interval is unknown.
+    pub scale: f64,
+    /// True when the interval is a continuity gap (skip return / volume-change Z).
+    pub gap: bool,
+}
+
+/// Classifies the interval between two sampling instants and updates the smoothed typical
+/// interval. Unknown or non-increasing instants yield `scale = 1, gap = false`.
+pub fn sample_step(prev_ms: Option<i64>, cur_ms: Option<i64>, typical: &mut Option<f64>) -> SampleStep {
+    let dt = match (prev_ms, cur_ms) {
+        (Some(a), Some(b)) if b > a => (b - a) as f64 / 1000.0,
+        _ => {
+            return SampleStep {
+                scale: 1.0,
+                gap: false,
+            }
+        }
+    };
+    let gap = typical.is_some_and(|t| dt > (GAP_FACTOR * t).max(MIN_GAP_SECS));
+    // Track the cadence even across gaps so a deliberately longer poll interval is learned
+    // after one skipped sample instead of being flagged forever.
+    *typical = Some(match *typical {
+        Some(t) => 0.8 * t + 0.2 * dt,
+        None => dt,
+    });
+    SampleStep {
+        scale: (REFERENCE_INTERVAL_SECS / dt).sqrt(),
+        gap,
     }
 }
 
@@ -767,17 +1051,151 @@ mod tests {
             let v = 5_000_000_000.0 * (1.0 + ((i % 4) as f64 - 1.5) * 0.01);
             tr.ingest(i, "2026-12-05T00:00:00Z".into(), p, v, 2.5);
         }
-        // Massive 12x outlier glitch on tick 16
+        // Massive 12x outlier glitch on tick 16, reverting on tick 17
         let first_spike = tr.ingest(16, "2026-12-05T00:01:00Z".into(), 210.2, 60_000_000_000.0, 2.5);
         assert!(first_spike.max_abs_z > 10.0);
+        let revert = tr.ingest(17, "2026-12-05T00:02:00Z".into(), 210.2, 5_000_000_000.0, 2.5);
+        assert!(revert.welford_vol_z < -10.0, "glitch reversal is a large negative change");
 
-        // Moderate 1.25x genuine follow-up volume anomaly on tick 17 must STILL exceed 2.5 sigma
-        let second_spike = tr.ingest(17, "2026-12-05T00:02:00Z".into(), 210.2, 6_250_000_000.0, 2.5);
+        // Moderate +25% genuine follow-up volume jump must STILL exceed 2.5 sigma
+        let second_spike = tr.ingest(18, "2026-12-05T00:03:00Z".into(), 210.2, 6_250_000_000.0, 2.5);
         assert!(
             second_spike.welford_vol_z > 2.5 && second_spike.rolling_vol_z > 2.5,
             "Follow-up anomaly must not be masked by prior outlier: w={}, r={}",
             second_spike.welford_vol_z,
             second_spike.rolling_vol_z
         );
+    }
+
+    fn minute_ts(minute: u64) -> String {
+        let base = chrono::DateTime::parse_from_rfc3339("2026-12-05T00:00:00Z").unwrap();
+        (base + chrono::Duration::minutes(minute as i64)).to_rfc3339()
+    }
+
+    fn jitter_price(i: u64) -> f64 {
+        96_000.0 * (1.0 + if i % 2 == 0 { 0.0004 } else { -0.0004 })
+    }
+
+    #[test]
+    fn test_gap_after_pause_or_restart_does_not_fake_a_price_anomaly() {
+        let mut tr = AssetAnomalyTracker::new("BTC".into(), "Bitcoin".into(), "CMC Spot".into(), 20);
+        for i in 0..30 {
+            tr.ingest(i, minute_ts(i), jitter_price(i), 40e9 * (1.0 + (i % 3) as f64 * 0.001), 2.5);
+        }
+        // 3 hours later (paused / minimized / restarted) the price is 3% lower:
+        // a 3-hour move must not be scored against 1-minute return volatility.
+        let after_gap = tr.ingest(31, minute_ts(30 + 180), 96_000.0 * 0.97, 40e9, 2.5);
+        assert!(tr.latest_gap_reset, "a 3h interval must be classified as a gap");
+        assert_eq!(after_gap.welford_price_z, 0.0);
+        assert_eq!(after_gap.rolling_price_z, 0.0);
+        assert_eq!(after_gap.welford_vol_z, 0.0);
+
+        // The next regular sample resumes scoring from the post-gap level.
+        let resumed = tr.ingest(32, minute_ts(30 + 181), 96_000.0 * 0.97 * 1.0004, 40e9, 2.5);
+        assert!(!tr.latest_gap_reset);
+        assert!(resumed.welford_price_z.abs() < 2.5, "z={}", resumed.welford_price_z);
+
+        // Same tracker survives a serde round-trip (warm start) with its gap state intact.
+        let json = serde_json::to_string(&tr).unwrap();
+        let mut restored: AssetAnomalyTracker = serde_json::from_str(&json).unwrap();
+        restored.migrate_after_load();
+        let next_day = restored.ingest(33, minute_ts(30 + 181 + 600), 90_000.0, 40e9, 2.5);
+        assert!(restored.latest_gap_reset);
+        assert_eq!(next_day.max_abs_z, 0.0);
+    }
+
+    #[test]
+    fn test_returns_are_normalized_to_the_reference_interval() {
+        // Same 20 bps move: over 1 minute it is 20 bps/√min, over 4 minutes only 10 bps/√min.
+        let mut a = AssetAnomalyTracker::new("X".into(), "X".into(), "S".into(), 10);
+        a.ingest(0, minute_ts(0), 100.0, 1e9, 2.5);
+        a.ingest(1, minute_ts(1), 100.0 * (20.0_f64 / 10_000.0).exp(), 1e9, 2.5);
+        let mut b = AssetAnomalyTracker::new("X".into(), "X".into(), "S".into(), 10);
+        b.ingest(0, minute_ts(0), 100.0, 1e9, 2.5);
+        b.ingest(1, minute_ts(4), 100.0 * (20.0_f64 / 10_000.0).exp(), 1e9, 2.5);
+        assert!((a.return_welford.mean() - 20.0).abs() < 1e-6);
+        assert!((b.return_welford.mean() - 10.0).abs() < 1e-6);
+        // the displayed return stays the raw move
+        assert!((b.latest_log_return_bps - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_level_shift_reseeds_baseline_instead_of_alarming_forever() {
+        let mut w = WelfordStats::with_memory_cap(LONG_MEMORY_SAMPLES);
+        for i in 0..200 {
+            w.update_winsorized_and_zscore(100.0 + (i % 3) as f64 - 1.0, 5, WINSORIZE_CLIP_SIGMA);
+        }
+        let mut zs = Vec::new();
+        for i in 0..20 {
+            zs.push(w.update_winsorized_and_zscore(150.0 + (i % 3) as f64 - 1.0, 5, WINSORIZE_CLIP_SIGMA));
+        }
+        assert!(zs[0] > 10.0, "the shift itself is anomalous: {}", zs[0]);
+        let tail_max = zs[REGIME_SHIFT_STREAK + 1..].iter().fold(0.0_f64, |m, z| m.max(z.abs()));
+        assert!(tail_max < 2.5, "baseline must adopt the new level, tail max |z|={tail_max}");
+
+        let mut r = RollingStats::new(20);
+        for i in 0..40 {
+            r.update_winsorized_and_zscore(100.0 + (i % 3) as f64 - 1.0, 5, WINSORIZE_CLIP_SIGMA);
+        }
+        let mut rz = Vec::new();
+        for i in 0..20 {
+            rz.push(r.update_winsorized_and_zscore(150.0 + (i % 3) as f64 - 1.0, 5, WINSORIZE_CLIP_SIGMA));
+        }
+        let r_tail = rz[REGIME_SHIFT_STREAK + 1..].iter().fold(0.0_f64, |m, z| m.max(z.abs()));
+        assert!(r_tail < 2.5, "rolling tail max |z|={r_tail}");
+    }
+
+    #[test]
+    fn test_alternating_glitches_do_not_trigger_a_regime_reseed() {
+        let mut w = WelfordStats::new();
+        for i in 0..50 {
+            w.update_winsorized_and_zscore(100.0 + (i % 3) as f64 - 1.0, 5, WINSORIZE_CLIP_SIGMA);
+        }
+        for k in 0..10 {
+            let v = if k % 2 == 0 { 200.0 } else { 0.0 };
+            w.update_winsorized_and_zscore(v, 5, WINSORIZE_CLIP_SIGMA);
+        }
+        assert!((w.mean() - 100.0).abs() < 5.0, "mean={}", w.mean());
+    }
+
+    #[test]
+    fn test_memory_cap_forgets_old_regime() {
+        let mut w = WelfordStats::with_memory_cap(50);
+        for _ in 0..1_000 {
+            w.update(10.0);
+        }
+        for _ in 0..300 {
+            w.update(20.0);
+        }
+        assert_eq!(w.count(), 50);
+        assert!(w.mean() > 19.9, "bounded memory must track the new level: {}", w.mean());
+
+        let mut unbounded = WelfordStats::new();
+        for _ in 0..1_000 {
+            unbounded.update(10.0);
+        }
+        for _ in 0..300 {
+            unbounded.update(20.0);
+        }
+        assert!(unbounded.mean() < 12.5);
+    }
+
+    #[test]
+    fn test_migrate_resets_level_based_volume_baselines_from_v1_snapshots() {
+        let mut tr = AssetAnomalyTracker::new("ETH".into(), "Ethereum".into(), "CMC Spot".into(), 10);
+        for i in 0..12 {
+            tr.ingest(i, minute_ts(i), 3_000.0, 20e9, 2.5);
+        }
+        let mut v: serde_json::Value = serde_json::to_value(&tr).unwrap();
+        v["stats_version"] = serde_json::json!(1);
+        // v1 stored ln(volume) levels (~23.7) in the volume baseline
+        v["log_vol_welford"]["mean"] = serde_json::json!(23.7);
+        let mut old: AssetAnomalyTracker = serde_json::from_value(v).unwrap();
+        old.migrate_after_load();
+        assert_eq!(old.stats_version, TRACKER_STATS_VERSION);
+        assert_eq!(old.log_vol_welford.count(), 0);
+        assert_eq!(old.log_vol_welford.memory_cap(), LONG_MEMORY_SAMPLES);
+        assert!(old.prev_price.is_none());
+        assert_eq!(old.volume_welford.count(), 12, "USD-level chart bands are kept");
     }
 }

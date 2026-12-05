@@ -1,4 +1,5 @@
 pub mod cmc_client;
+pub mod credit_budget;
 pub mod models;
 
 use std::path::{Path, PathBuf};

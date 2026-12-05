@@ -594,6 +594,7 @@ mod tests {
                     market_type: MarketType::Cex,
                     price_usd: 2685.0,
                     volume_24h_usd: 15_000_000.0,
+                    aggregate: false,
                 },
                 MarketQuote {
                     exchange: "Kraken".into(),
@@ -602,6 +603,7 @@ mod tests {
                     market_type: MarketType::Cex,
                     price_usd: 2686.5,
                     volume_24h_usd: 7_000_000.0,
+                    aggregate: false,
                 },
             ],
         );

@@ -5,11 +5,17 @@ use chrono::Utc;
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 const CMC_BASE_URL: &str = "https://pro-api.coinmarketcap.com";
 const DIRECT_VENUE_TIMEOUT: Duration = Duration::from_millis(4_200);
+/// Max relative deviation from the CMC reference before a venue quote is treated as bad data.
+const MAX_CEX_REFERENCE_DRIFT: f64 = 0.10;
+const MAX_DEX_REFERENCE_DRIFT_DEEP: f64 = 0.05;
+const MAX_DEX_REFERENCE_DRIFT_THIN: f64 = 0.03;
 
 pub fn load_api_key_from_env_or_dotenv() -> String {
     read_config_env_var("CMC_API_KEY")
@@ -28,12 +34,15 @@ pub fn build_shared_http_client() -> Client {
 pub struct LiveFetchDiagnostics {
     pub elapsed_ms: u128,
     pub partial_warnings: Vec<String>,
+    /// CMC credits actually charged for this fetch (sum of `status.credit_count`).
+    pub credits_used: u64,
 }
 
 #[derive(Clone)]
 pub struct CmcApiClient {
     http: Client,
     api_key: String,
+    credits_used: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,8 +75,11 @@ struct DirectCexQuote {
     canonical_symbol: String,
     exchange: String,
     pair: String,
-    price_usd: f64,
-    volume_24h_usd: f64,
+    quote_ccy: QuoteCcy,
+    /// Last price in `quote_ccy` units.
+    price_quote: f64,
+    /// 24h turnover in `quote_ccy` units.
+    volume_24h_quote: f64,
 }
 
 impl CmcApiClient {
@@ -76,7 +88,16 @@ impl CmcApiClient {
     }
 
     pub fn with_client(http: Client, api_key: String) -> Self {
-        Self { http, api_key }
+        Self {
+            http,
+            api_key,
+            credits_used: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Total CMC credits charged so far through this client instance.
+    pub fn credits_used(&self) -> u64 {
+        self.credits_used.load(Ordering::Relaxed)
     }
 
     pub fn has_key(&self) -> bool {
@@ -87,7 +108,7 @@ impl CmcApiClient {
         let mut last_err = String::new();
         for attempt in 0..2u8 {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(420)).await;
+                tokio::time::sleep(Duration::from_millis(800)).await;
             }
             let send_res = self
                 .http
@@ -100,14 +121,15 @@ impl CmcApiClient {
             let resp = match send_res {
                 Ok(r) => r,
                 Err(e) => {
-                    last_err = format!("{label} 요청 실패: {e}");
+                    last_err = format!("{label} 요청 실패: {}", e.without_url());
                     continue;
                 }
             };
 
             let status = resp.status();
             let code = status.as_u16();
-            if (code == 429 || code >= 500) && attempt == 0 {
+            // 5xx is transient; 429 is a per-minute quota, so an immediate retry only burns quota.
+            if code >= 500 && attempt == 0 {
                 last_err = format!("{label} 일시 지연 (HTTP {code})");
                 continue;
             }
@@ -115,13 +137,20 @@ impl CmcApiClient {
             let body: Value = resp
                 .json()
                 .await
-                .map_err(|e| format!("{label} JSON 파싱 실패: {e}"))?;
+                .map_err(|e| format!("{label} JSON 파싱 실패: {}", e.without_url()))?;
+
+            if let Some(c) = body.pointer("/status/credit_count").and_then(Value::as_u64) {
+                self.credits_used.fetch_add(c, Ordering::Relaxed);
+            }
 
             if !status.is_success() {
                 let msg = body
                     .pointer("/status/error_message")
                     .and_then(Value::as_str)
                     .unwrap_or("API error");
+                if code == 429 {
+                    return Err(format!("{label} 분당 요청 한도 초과 (HTTP 429): {msg}"));
+                }
                 return Err(format!("{label} 오류 ({code}): {msg}"));
             }
             return Ok(body);
@@ -159,6 +188,10 @@ impl CmcApiClient {
                 .pointer("/data/usage/current_minute/requests_left")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
+            credit_reset_utc: body
+                .pointer("/data/plan/credit_limit_monthly_reset_timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         };
         Ok((info, elapsed_ms))
     }
@@ -245,7 +278,9 @@ impl CmcApiClient {
 
         for (label, dex_res) in [("Ethereum DEX", eth_dex_res), ("Solana DEX", sol_dex_res)] {
             match dex_res {
-                Ok(pools) => {
+                Ok(mut pools) => {
+                    // Highest-volume pools first so the tracked pool set stays stable across polls
+                    pools.sort_by(|a, b| b.volume_24h_usd.total_cmp(&a.volume_24h_usd));
                     let mut added = 0usize;
                     for pool in pools {
                         if added >= 3 {
@@ -279,6 +314,7 @@ impl CmcApiClient {
             LiveFetchDiagnostics {
                 elapsed_ms,
                 partial_warnings,
+                credits_used: self.credits_used(),
             },
         ))
     }
@@ -327,7 +363,8 @@ impl CmcApiClient {
         let start = Instant::now();
         let now = Utc::now().to_rfc3339();
 
-        let symbols_param = "PAXG,XAUT,ONDO,USDY,ETH,BTC,SOL,USDC";
+        // USDT is requested only as the USDT->USD conversion reference (same credit cost).
+        let symbols_param = "PAXG,XAUT,ONDO,USDY,ETH,BTC,SOL,USDC,USDT";
         let quote_url = format!(
             "{CMC_BASE_URL}/v1/cryptocurrency/quotes/latest?symbol={symbols_param}&convert=USD"
         );
@@ -454,6 +491,14 @@ impl CmcApiClient {
             }
         }
 
+        let (usdt_usd, usdt_src) = resolve_usdt_usd_rate(spot_map.get("USDT"), &direct_cex);
+        if usdt_src == UsdtRateSource::AssumedPar {
+            partial_warnings.push(
+                "USDT/USD 환산 기준을 받지 못해 1.0으로 가정했습니다 (USDT 호가 괴리가 스프레드에 섞일 수 있음)"
+                    .into(),
+            );
+        }
+
         let specs: [(&str, &str, &[&str]); 8] = [
             ("PAXG", "RWA · Tokenized Gold", &["PAXG"]),
             ("XAUT", "RWA · Tokenized Gold", &["XAUT"]),
@@ -471,13 +516,20 @@ impl CmcApiClient {
             let cex_for_asset: Vec<MarketQuote> = direct_cex
                 .iter()
                 .filter(|c| c.canonical_symbol == canon)
-                .map(|c| MarketQuote {
-                    exchange: c.exchange.clone(),
-                    chain: "CEX".into(),
-                    pair: c.pair.clone(),
-                    market_type: MarketType::Cex,
-                    price_usd: c.price_usd,
-                    volume_24h_usd: c.volume_24h_usd,
+                .map(|c| {
+                    let fx = match c.quote_ccy {
+                        QuoteCcy::Usd => 1.0,
+                        QuoteCcy::Usdt => usdt_usd,
+                    };
+                    MarketQuote {
+                        exchange: c.exchange.clone(),
+                        chain: "CEX".into(),
+                        pair: c.pair.clone(),
+                        market_type: MarketType::Cex,
+                        price_usd: c.price_quote * fx,
+                        volume_24h_usd: c.volume_24h_quote * fx,
+                        aggregate: false,
+                    }
                 })
                 .collect();
 
@@ -500,6 +552,7 @@ impl CmcApiClient {
                         market_type: MarketType::Dex,
                         price_usd: pool.price_usd,
                         volume_24h_usd: pool.volume_24h_usd,
+                        aggregate: false,
                     });
                 }
             }
@@ -529,10 +582,56 @@ impl CmcApiClient {
                 LiveFetchDiagnostics {
                     elapsed_ms,
                     partial_warnings,
+                    credits_used: self.credits_used(),
                 },
             ))
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuoteCcy {
+    Usd,
+    Usdt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsdtRateSource {
+    CmcReference,
+    DirectVenues,
+    AssumedPar,
+}
+
+/// USDT->USD rate used to convert USDT-quoted CEX books (Binance/Bybit/OKX) into true USD,
+/// so a USDT premium/discount is not mistaken for cross-venue price dispersion.
+/// Prefers the CMC USDT reference, then the median of direct USD venues (Kraken/Bitfinex).
+fn resolve_usdt_usd_rate(
+    cmc_usdt: Option<&SpotReference>,
+    direct_cex: &[DirectCexQuote],
+) -> (f64, UsdtRateSource) {
+    let plausible = |r: f64| r.is_finite() && (0.90..=1.10).contains(&r);
+    if let Some(sp) = cmc_usdt {
+        if plausible(sp.price) {
+            return (sp.price, UsdtRateSource::CmcReference);
+        }
+    }
+    let mut direct: Vec<f64> = direct_cex
+        .iter()
+        .filter(|c| c.canonical_symbol == "USDT" && c.quote_ccy == QuoteCcy::Usd)
+        .map(|c| c.price_quote)
+        .filter(|&r| plausible(r))
+        .collect();
+    if direct.is_empty() {
+        return (1.0, UsdtRateSource::AssumedPar);
+    }
+    direct.sort_by(|a, b| a.total_cmp(b));
+    let n = direct.len();
+    let med = if n % 2 == 1 {
+        direct[n / 2]
+    } else {
+        0.5 * (direct[n / 2 - 1] + direct[n / 2])
+    };
+    (med, UsdtRateSource::DirectVenues)
 }
 
 /// Combines individual CEX venue quotes, deduplicated on-chain DEX pools, and unaccounted
@@ -557,7 +656,7 @@ pub fn reconcile_asset_venue_quotes(
         }
         if let Some(sp) = spot_opt {
             let rel = ((cq.price_usd - sp.price) / sp.price).abs();
-            if rel > 0.30 {
+            if rel > MAX_CEX_REFERENCE_DRIFT {
                 continue;
             }
         }
@@ -575,10 +674,12 @@ pub fn reconcile_asset_venue_quotes(
         }
         if let Some(sp) = spot_opt {
             let rel = ((dq.price_usd - sp.price) / sp.price).abs();
+            // Thin pools get the tighter band: they are the ones most likely to be stale,
+            // inverted (base/quote swapped) or manipulated.
             let max_drift = if dq.volume_24h_usd >= 250_000.0 {
-                0.35
+                MAX_DEX_REFERENCE_DRIFT_DEEP
             } else {
-                0.08
+                MAX_DEX_REFERENCE_DRIFT_THIN
             };
             if rel > max_drift {
                 continue;
@@ -604,6 +705,7 @@ pub fn reconcile_asset_venue_quotes(
                 market_type: MarketType::Cex,
                 price_usd: sp.price,
                 volume_24h_usd: effective_cex_total,
+                aggregate: true,
             });
         } else if residual_cex > 25_000.0 && residual_cex > effective_cex_total * 0.05 {
             quotes.push(MarketQuote {
@@ -613,6 +715,7 @@ pub fn reconcile_asset_venue_quotes(
                 market_type: MarketType::Cex,
                 price_usd: sp.price,
                 volume_24h_usd: residual_cex,
+                aggregate: true,
             });
         }
 
@@ -625,6 +728,7 @@ pub fn reconcile_asset_venue_quotes(
                 market_type: MarketType::Dex,
                 price_usd: sp.price,
                 volume_24h_usd: residual_dex,
+                aggregate: true,
             });
         }
 
@@ -636,6 +740,7 @@ pub fn reconcile_asset_venue_quotes(
                 market_type: MarketType::Cex,
                 price_usd: sp.price,
                 volume_24h_usd: sp.total_vol,
+                aggregate: true,
             });
         }
     }
@@ -760,8 +865,9 @@ async fn fetch_binance_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>,
                     canonical_symbol: canon.into(),
                     exchange: "Binance".into(),
                     pair: pair.into(),
-                    price_usd: price,
-                    volume_24h_usd: quote_vol,
+                    quote_ccy: QuoteCcy::Usdt,
+                    price_quote: price,
+                    volume_24h_quote: quote_vol,
                 });
             }
         }
@@ -814,8 +920,9 @@ async fn fetch_bybit_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, S
                         canonical_symbol: canon.into(),
                         exchange: "Bybit".into(),
                         pair: pair.into(),
-                        price_usd: price,
-                        volume_24h_usd: turnover,
+                        quote_ccy: QuoteCcy::Usdt,
+                        price_quote: price,
+                        volume_24h_quote: turnover,
                     });
                 }
             }
@@ -869,8 +976,9 @@ async fn fetch_okx_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, Str
                         canonical_symbol: canon.into(),
                         exchange: "OKX".into(),
                         pair: pair.into(),
-                        price_usd: price,
-                        volume_24h_usd: vol_usd,
+                        quote_ccy: QuoteCcy::Usdt,
+                        price_quote: price,
+                        volume_24h_quote: vol_usd,
                     });
                 }
             }
@@ -883,7 +991,7 @@ async fn fetch_okx_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, Str
 }
 
 async fn fetch_kraken_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, String> {
-    let url = "https://api.kraken.com/0/public/Ticker?pair=PAXGUSD,XBTUSD,ETHUSD,SOLUSD,ONDOUSD,USDCUSD";
+    let url = "https://api.kraken.com/0/public/Ticker?pair=PAXGUSD,XBTUSD,ETHUSD,SOLUSD,ONDOUSD,USDCUSD,USDTUSD";
     let fut = async {
         let resp = http
             .get(url)
@@ -898,7 +1006,9 @@ async fn fetch_kraken_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, 
         if let Some(obj) = body.get("result").and_then(Value::as_object) {
             for (k, item) in obj {
                 let ku = k.to_uppercase();
-                let (canon, pair) = if ku.contains("PAXG") {
+                let (canon, pair) = if ku.starts_with("USDT") {
+                    ("USDT", "USDT/USD")
+                } else if ku.contains("PAXG") {
                     ("PAXG", "PAXG/USD")
                 } else if ku.contains("XBT") || ku.contains("BTC") {
                     ("BTC", "BTC/USD")
@@ -933,8 +1043,9 @@ async fn fetch_kraken_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, 
                         canonical_symbol: canon.into(),
                         exchange: "Kraken".into(),
                         pair: pair.into(),
-                        price_usd: price,
-                        volume_24h_usd: vol_usd,
+                        quote_ccy: QuoteCcy::Usd,
+                        price_quote: price,
+                        volume_24h_quote: vol_usd,
                     });
                 }
             }
@@ -973,6 +1084,7 @@ async fn fetch_bitfinex_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>
                 "tBTCUSD" => ("BTC", "BTC/USD"),
                 "tETHUSD" => ("ETH", "ETH/USD"),
                 "tSOLUSD" => ("SOL", "SOL/USD"),
+                "tUSTUSD" => ("USDT", "USDT/USD"),
                 _ => continue,
             };
             let last_price = arr[7].as_f64().unwrap_or(0.0);
@@ -983,8 +1095,9 @@ async fn fetch_bitfinex_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>
                     canonical_symbol: canon.into(),
                     exchange: "Bitfinex".into(),
                     pair: pair.into(),
-                    price_usd: last_price,
-                    volume_24h_usd: vol_usd,
+                    quote_ccy: QuoteCcy::Usd,
+                    price_quote: last_price,
+                    volume_24h_quote: vol_usd,
                 });
             }
         }
@@ -1005,19 +1118,102 @@ fn extract_char_tail(s: &str, tail_chars: usize) -> String {
     }
 }
 
+/// CMC v4 DEX `percent_change_price_*` fields are fractions (verified against the
+/// spot listing on 2026-12-05: WETH/USDT pool -0.1023 while CMC ETH reported -10.12%),
+/// so they are always scaled to percent — a size-based guess would misread moves > 100%.
 fn normalize_dex_pct(raw: f64) -> f64 {
-    if !raw.is_finite() {
-        0.0
-    } else if raw.abs() <= 1.0 {
+    if raw.is_finite() {
         raw * 100.0
     } else {
-        raw
+        0.0
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn direct(canon: &str, ex: &str, ccy: QuoteCcy, price: f64) -> DirectCexQuote {
+        DirectCexQuote {
+            canonical_symbol: canon.into(),
+            exchange: ex.into(),
+            pair: format!("{canon}/X"),
+            quote_ccy: ccy,
+            price_quote: price,
+            volume_24h_quote: 1e6,
+        }
+    }
+
+    fn spot(symbol: &str, price: f64) -> SpotReference {
+        SpotReference {
+            symbol: symbol.into(),
+            name: symbol.into(),
+            price,
+            cex_vol: 0.0,
+            dex_vol: 0.0,
+            total_vol: 1e9,
+            platform: "x".into(),
+        }
+    }
+
+    #[test]
+    fn test_usdt_rate_prefers_cmc_then_direct_usd_venues_then_par() {
+        let venues = vec![
+            direct("USDT", "Kraken", QuoteCcy::Usd, 0.9990),
+            direct("USDT", "Bitfinex", QuoteCcy::Usd, 0.9994),
+            direct("USDT", "Weird", QuoteCcy::Usd, 1.7),
+            direct("BTC", "Binance", QuoteCcy::Usdt, 96_000.0),
+        ];
+        let cmc = spot("USDT", 0.9987);
+        assert_eq!(
+            resolve_usdt_usd_rate(Some(&cmc), &venues),
+            (0.9987, UsdtRateSource::CmcReference)
+        );
+        let (r, src) = resolve_usdt_usd_rate(None, &venues);
+        assert_eq!(src, UsdtRateSource::DirectVenues);
+        assert!((r - 0.9992).abs() < 1e-12, "median of plausible USD venues: {r}");
+        assert_eq!(resolve_usdt_usd_rate(None, &[]), (1.0, UsdtRateSource::AssumedPar));
+    }
+
+    #[test]
+    fn test_dex_percent_fields_are_fractions() {
+        // CMC v4 DEX reported -0.1023 while the spot listing said ETH -10.12% (2026-12-05).
+        assert!((normalize_dex_pct(-0.1023) - (-10.23)).abs() < 1e-9);
+        assert!((normalize_dex_pct(0.0026) - 0.26).abs() < 1e-9);
+        // A +150% move (1.5) must not be left as "1.5%".
+        assert!((normalize_dex_pct(1.5) - 150.0).abs() < 1e-9);
+        assert_eq!(normalize_dex_pct(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn test_reconcile_rejects_far_off_venue_quotes() {
+        let sp = SpotReference {
+            cex_vol: 1e9,
+            dex_vol: 1e8,
+            ..spot("PAXG", 2650.0)
+        };
+        let cex = vec![MarketQuote {
+            exchange: "BadBook".into(),
+            chain: "CEX".into(),
+            pair: "PAXG/USD".into(),
+            market_type: MarketType::Cex,
+            price_usd: 2650.0 * 1.2,
+            volume_24h_usd: 5e6,
+            aggregate: false,
+        }];
+        let dex = vec![MarketQuote {
+            exchange: "deep-pool".into(),
+            chain: "ethereum".into(),
+            pair: "PAXG/USDC".into(),
+            market_type: MarketType::Dex,
+            price_usd: 2650.0 * 1.2,
+            volume_24h_usd: 5e6,
+            aggregate: false,
+        }];
+        let out = reconcile_asset_venue_quotes(Some(&sp), &cex, &dex);
+        assert!(out.iter().all(|q| q.exchange != "BadBook" && q.exchange != "deep-pool"));
+        assert!(out.iter().all(|q| q.aggregate), "only residual buckets remain");
+    }
 
     #[test]
     fn test_extract_char_tail_handles_multibyte_utf8_safely() {
@@ -1045,6 +1241,7 @@ mod tests {
                 market_type: MarketType::Cex,
                 price_usd: 3401.2,
                 volume_24h_usd: 6_000_000_000.0,
+                aggregate: false,
             },
             MarketQuote {
                 exchange: "Bybit".into(),
@@ -1053,6 +1250,7 @@ mod tests {
                 market_type: MarketType::Cex,
                 price_usd: 3399.4,
                 volume_24h_usd: 3_000_000_000.0,
+                aggregate: false,
             },
         ];
         let dex_pools = vec![
@@ -1063,6 +1261,7 @@ mod tests {
                 market_type: MarketType::Dex,
                 price_usd: 3402.5,
                 volume_24h_usd: 400_000_000.0,
+                aggregate: false,
             },
             MarketQuote {
                 exchange: "uniswap-v3 (22bb)".into(),
@@ -1071,6 +1270,7 @@ mod tests {
                 market_type: MarketType::Dex,
                 price_usd: 3403.0,
                 volume_24h_usd: 250_000_000.0,
+                aggregate: false,
             },
             MarketQuote {
                 exchange: "uniswap-v3 (33cc)".into(),
@@ -1079,6 +1279,7 @@ mod tests {
                 market_type: MarketType::Dex,
                 price_usd: 3398.8,
                 volume_24h_usd: 200_000_000.0,
+                aggregate: false,
             },
         ];
 
