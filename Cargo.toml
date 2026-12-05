@@ -1,6 +1,6 @@
 [package]
 name = "cmc_private_quant_terminal"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Real-time CoinMarketCap spot/DEX anomaly scanner, cross-venue liquidity box-plot analyzer, and local MCP server"
