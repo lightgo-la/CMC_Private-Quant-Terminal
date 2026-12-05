@@ -1,0 +1,22 @@
+{
+  "request": "GET /v1/cryptocurrency/quotes/latest?symbol=PAXG&convert=USD",
+  "status": {
+    "timestamp": "2026-12-05T13:32:05.788Z",
+    "error_code": 0,
+    "error_message": null,
+    "credit_count": 1
+  },
+  "data.PAXG": {
+    "id": 4705,
+    "symbol": "PAXG",
+    "name": "PAX Gold",
+    "quote.USD": {
+      "price": 3743.850516720628,
+      "volume_24h": 349006040.10813564,
+      "percent_change_1h": -0.109808410737,
+      "percent_change_24h": 2.678100365571,
+      "market_cap": 1674518157.312515,
+      "last_updated": "2026-12-05T13:31:05.000Z"
+    }
+  }
+}

@@ -1,66 +1,117 @@
 # CMC Private Quant Terminal
 
-Rust + `eframe`/`egui` + `egui_extras` + `egui_plot` 기반의 **실시간 CMC Live 전용(시뮬레이션 없음)** 프라이빗 뱅킹급 **사파이어 아이스 블루(Sapphire Ice-Azure Blue)** 다중 비교 퀀트 분석 및 멀티채널 알림 터미널입니다.
+An institutional-grade **100% Live CoinMarketCap (zero simulation)** multi-comparison quantitative surveillance and multichannel alert terminal built with Rust, `eframe`/`egui`, `egui_extras`, and `egui_plot`, featuring **Ice-Azure Light** and **Deep Sapphire Dark** themes.
 
-## 핵심 워크스페이스 구성 (좌측 3-워크스페이스 네비게이션)
+> **Build with CMC: API Hackathon (Round 2) — Track: Markets and Trading Tools**
+> A desktop screener and alert bot: it watches spot and DEX prices for return/volume anomalies, compares tokenized-gold and other RWA quotes across CEX and DEX venues, and pushes user-defined alerts to Telegram, Discord and WhatsApp, while pacing its own polling so a monthly CMC credit quota lasts until reset.
+> CMC endpoints, live-call evidence and API notes: see [CoinMarketCap API Usage](#coinmarketcap-api-usage).
 
-### 01 실시간 이상치 탐지 & 한 차트 다중 비교 스튜디오
-- **단일 차트 내 다중 종목·지표 비교**: `개별 듀얼` · `다중 Z-Score 비교(지배/수익률/거래량/MAD)` · `상대 수익률(%) 비교` · `거래량 배수(x) 비교` · `전 종목 4분면 맵(거래량Z × 수익률Z)` · `단일 확대` 모드와 프리셋(`이상치 Top 4`, `메이저 Top 4`, `Spot vs DEX`), 종목 칩 클릭 비교.
-- **시간 간격을 아는 통계 엔진**
-  - 가격 채널은 로그수익률, 거래량 채널은 **24시간 거래량의 로그 변화율**을 씁니다. 24시간 거래량은 이동 합계라 수준 자체는 하루 동안 흘러 다니지만, 변화율은 거래가 몰리는 순간 반응하고 그 뒤 0 근처로 돌아옵니다.
-  - 두 채널 모두 CMC `last_updated` 기준 표본 간격으로 정규화합니다(`x · √(60초/Δt)`). 폴링 간격이 바뀌어도 기준선이 섞이지 않습니다.
-  - **간격 단절 감지**: 표본 간격이 평소의 5배(최소 180초)를 넘으면 일시정지·창 최소화·재시작으로 보고 그 표본에서는 수익률·변화율 Z를 계산하지 않습니다. 몇 시간 치 움직임을 1분 변동성에 견줘 가짜 이상치가 뜨는 것을 막습니다.
-  - **극단값 잘라 넣기(±3.8σ)**로 일회성 스파이크가 기준선을 오염시키지 않게 하되, 같은 방향으로 5번 연속 넘으면 수준 전환으로 보고 기준선을 새 수준에서 다시 잡습니다(영구 경보 방지).
-  - "누적" 기준선은 1,440표본(60초 기준 약 하루) 뒤부터 지수 망각을 합니다.
-- **인라인 이상치 알림 빌더**: 발동 범위(`전체` / `거래량만` / `가격만` / `동시 급변`), 최소 `|Z|`, 최소 거래량 배수, 종목 필터, 쿨다운.
+## Core Workspace Architecture (3-Workspace Navigation Rail + Top Live Telemetry Ribbon)
 
-### 02 실시간 유동성 · 다차원 비교 Box Plot
-- `괴리 Box + 개별 거래소 점 오버레이` · `거래소별 괴리 막대 비교` · `자산별 점유율 구조 스택 비교` · `HHI × 스프레드 리스크 맵` · `선택 자산 USD 체결가 비교`, 자산 필터, 차트 전체폭 확대.
-- **거래소·온체인 DEX 교차 검증**: CMC 기준 시세, 5대 CEX(Binance·Bybit·OKX·Kraken·Bitfinex), 멀티체인 DEX 풀을 `tokio::join!`으로 동시 수집합니다.
-  - USDT 호가(Binance·Bybit·OKX)는 **USDT/USD 환산 후** 비교합니다(CMC USDT 기준가 → Kraken·Bitfinex USD 시세 중앙값 → 1.0 가정 순). USDT 괴리가 거래소 간 스프레드로 둔갑하지 않습니다.
-  - 기준가에서 CEX 10%, 깊은 DEX 풀 5%, 얕은 풀 3% 넘게 벗어난 호가는 잘못된 데이터로 보고 뺍니다.
-  - 개별 거래소로 확인되지 않은 CMC 거래량은 `Other Global CEXs` 같은 **합산 추정 묶음**으로 보여 주되, **HHI·스프레드·Box Plot 계산에서는 뺍니다.** 묶음 하나를 거래소 하나로 세면 집중도가 부풀려지기 때문입니다(예: ETH가 HHI≈3000 "고집중"으로 잘못 표시됨). HHI는 식별된 거래소 기준 하한값이며, 식별 거래량 비중(커버리지)이 50% 미만이면 참고용으로 표시하고 알림 조건에서 제외합니다.
-- **인라인 유동성 알림 빌더**: `스프레드(bps) ≥`, `HHI 집중도 ≥`, `Box Plot 이상치 거래소 수 ≥`, `종합 리스크 점수 ≥`를 `OR` / `AND`로 조합.
+- **Top Live Telemetry Ribbon**: Displays live feed freshness (`Ns` / `Nm`), next auto-poll countdown (`MM:SS`, click to refresh immediately), cross-market breadth badge (`▲·▼·⚡`), messenger channel readiness (`TG·DC·WA`), round-trip latency (`ms`), and local MCP bridge bind status at a glance.
 
-### 03 알림 · MCP 센터
-- **사용자 조건 알림**: 종목·지표·기준값을 직접 정해 Telegram · Discord · WhatsApp으로 받습니다.
-  - 지표: `1시간 변동률`, `24시간 변동률`, `직전 수신 대비 변동률`, `기준가 대비 변동률`(예: 매수가 대비), `현재가`, `거래량 평소 대비(%)`, `24시간 거래량`, `이상치 Z-Score`
-  - 조건: `이상(≥)`, `이하(≤)`, `절댓값 이상(±)` — 예) `BTC · 1시간 변동률 |값| ≥ 5%`, `ETH · 현재가 ≤ $2,500`, `PAXG · 기준가 대비 ≥ +10%`
-  - 발동 방식: `돌파 시 1회`(조건을 벗어났다가 다시 들어올 때만) 또는 `유지 중 반복`(쿨다운마다)
-  - 빠른 추가 버튼: `1시간 ±5%` · `24시간 ±10%` · `거래량 평소 2배` · `가격 돌파`, 규칙마다 "지금 충족 여부" 미리보기
-- **메신저 연동**: Telegram Bot(`sendMessage` HTML), Discord Webhook(Embed), WhatsApp(`Meta Cloud API` 템플릿 메시지 지원 / `CallMeBot · 커스텀 웹훅`).
-  - Meta는 24시간 대화 창 밖에서 먼저 보내는 메시지를 **승인된 템플릿**으로만 전달합니다. 본문에 `{{1}}` 변수 하나가 있는 템플릿 이름을 넣으세요.
-  - 일시적 실패(연결 오류·5xx·429)만 한 번 재시도하고, 429는 `retry_after`를 지킵니다. 토큰·chat_id 오류 같은 4xx는 바로 실패로 기록합니다.
-  - 발송 오류 문구에서 요청 URL과 토큰·웹훅 비밀값을 지운 뒤 로그·SQLite에 남깁니다. 예전 버전이 남긴 로그도 시작할 때 지웁니다.
-- **CMC 크레딧 예산**: 폴링 간격은 사용자가 정한 값(60초~1시간)을 하한으로 하고, `/v1/key/info`의 남은 크레딧과 월 리셋 시각을 보고 **리셋까지 버티도록 자동으로 늘립니다.** 각 응답의 `status.credit_count`로 실제 사용량을 셉니다(이상치 폴링 ≈3, 유동성 갱신 ≈6 크레딧). 남은 크레딧이 예비분(월 한도의 1%, 최소 50) 이하가 되면 자동 폴링을 멈춥니다.
-  - 참고: Basic 플랜(월 15,000 크레딧)에서 예전 기본값(15초)은 약 20시간 만에 한 달 치를 썼습니다.
-- **로컬 MCP 브릿지** `127.0.0.1:8787`: `GET /mcp/anomalies`, `GET /mcp/liquidity`, `POST /mcp`(JSON-RPC 2.0, 배치 요청 지원, `GET /mcp`는 405), `symbol`·`min_abs_z` 필터, 로컬 `Host` 검증.
+### 01 Live Anomaly Studio & Multi-Comparison Workspace
+- **Pre-Attentive Watchlist & Market Briefing Banner**:
+  - Top briefing banner features a **Market Breadth ratio bar** and an **inline Recent Anomalies ticker strip** that jumps straight to any flagged asset on click.
+  - Each watchlist row includes a **24-tick inline mini sparkline (with anomaly pins)**, `1h %`, a **directional 2-tier dual signal meter (top Return Z · bottom Volume Z)**, directional regime badges (`🔥Breakout`, `▲Surge`, `💥Selloff`, `▼Drop`, `⚡Vol Burst`, `Calm`), and a **1.4s directional tick flash** on new prints.
+- **3-Pane Synchronized Charts & Intuitive Views**:
+  - `Individual 3-Pane / 2-Pane` (`Live Price + ±Zσ Volatility Band + ▲/▼/◆ Anomaly Pins + Gap Reset Lines + Custom Price Alert Lines` · `4-Channel Z-Score` · `24h Volume ±Zσ Band` with 1:1 X-axis & crosshair synchronization)
+  - `Heatmap Tiles` (signed Z color intensity × `|Z|` breach border × inline sparkline grid)
+  - `Multi-Z Compare` (`Dominant Z` · `Return Z` · `Volume Z` · `Live MAD Z`) · `Rel. Return (%)` · `Vol Ratio (x)`
+  - `Quadrant Map` (`Volume Z × Return Z` with **6-tick Comet Trails**, volume-scaled bubbles, and 4-quadrant semantic watermarks) · `Single Zoom`
+  - One-click jump (`Basis ... bps · HHI ... ↗`) from the inspector header directly to the matching asset in `02 Liquidity · Box Plot`.
+- **Interval-Aware Statistical Engine**:
+  - Uses log-returns for the price channel and **log-changes of 24h volume** for the volume channel. Because 24h volume is a rolling sum whose level drifts over the day, log-changes react immediately when volume surges and revert near zero afterward.
+  - Both channels normalize by the upstream CMC `last_updated` sample interval (`x · √(60s / Δt)`), keeping baselines consistent even when the poll interval changes.
+  - **Gap Discontinuity Detection**: If a sample gap exceeds 5× the usual cadence (minimum 180s) due to pausing, minimizing, or restarting, return/change Z-scores are skipped for that sample so multi-hour moves are not misread against 1-minute volatility.
+  - **Winsorized Baseline Updates (±3.8σ)** prevent one-off spikes from polluting baselines, while 5 consecutive breaches in the same direction trigger a regime re-anchoring at the new level (preventing perpetual false alarms).
+  - Long-run cumulative baselines apply exponential forgetting after 1,440 samples (~1 day at 60s cadence).
+- **Inline Anomaly Alert Builder**: Trigger scope (`All` / `Volume Only` / `Price Only` / `Both Spike`), minimum `|Z|`, minimum volume ratio, symbol filter, and cooldown.
 
-## 보안 · 저장소
-- 메신저 토큰·웹훅과 CMC 키는 **Windows 자격 증명 관리자**에 저장하고 `terminal_settings.json`에는 쓰지 않습니다.
-- `.env`의 `CMC_API_KEY`는 처음 실행 때 자격 증명 관리자로 복사됩니다. **`.env`는 평문이며 이 폴더는 OneDrive로 동기화되므로**, 복사 후에는 `.env`의 키 줄을 지우는 것을 권합니다(앱이 시작할 때 안내합니다. 앱이 파일을 직접 지우지는 않습니다).
-- 시계열 통계·이상치·유동성 리포트·발송 로그는 `%LOCALAPPDATA%\CMCPrivateQuantTerminal\quant_terminal.db`(SQLite WAL)에 비동기로 저장되어 재실행 시 웜스타트됩니다. 6시간 넘게 피드에 나오지 않은 종목 추적기는 정리하고, 최대 64개까지만 유지합니다.
+### 02 Cross-Venue Liquidity & Multi-Dimensional Box Plot
+- `Basis Box+Venues` · `By-Venue Basis` · `Share Stack` · `HHI×Spread Map` · `Selected Asset USD Dist.`, multi-asset filter chips, and full-width chart expansion.
+- **Execution Price Bridge & Snapshot Deltas (`Δ`)**:
+  - KPI cards display `Δ HHI`, `Δ Spread (bps)`, and `Δ Risk` badges versus the prior snapshot alongside a mini spread-history sparkline.
+  - Features a visual `[Low Venue] ━━[Q1..Q3]━●VWAP━━▶ [High Venue]` **Execution Price Bridge**, **CEX vs DEX on-chain basis (bps)** badge, stablecoin **`$1.00` peg deviation (bps)** badge, and a two-way one-click jump (`Series ... ↗`) back to `01 Live Anomaly Studio`.
+- **Cross-Venue CEX & On-Chain DEX Reconciliation**: Fetches CMC reference quotes, 5 global CEXs (Binance · Bybit · OKX · Kraken · Bitfinex), and multi-chain DEX pools concurrently via `tokio::join!`.
+  - USDT-quoted books (Binance · Bybit · OKX) are **converted via live USDT/USD** before comparison (CMC USDT reference → median of Kraken/Bitfinex USD books → 1.00 par fallback), preventing USDT peg deviations from contaminating cross-venue spreads.
+  - Quotes deviating from the reference price by more than 10% (CEX), 5% (deep DEX pools), or 3% (thin pools) are rejected as stale/bad ticks.
+  - Unattributed CMC volume is displayed as an **Aggregate Estimate** (`Other Global CEXs`, etc.) in total volume, **but excluded from HHI, spread, and Box Plot math** because counting a residual bucket as a single exchange would artificially inflate concentration (e.g. misclassifying ETH around HHI≈3,000). HHI is a lower bound over identified venues; when identified coverage is below 50%, it is marked reference-only and excluded from alert triggers.
+- **Inline Liquidity Alert Builder**: Combine `Outlier-Free Spread (bps) ≥`, `HHI ≥`, `Outlier Pools ≥`, and `Risk Score ≥` with `OR` / `AND` logic.
 
-## 창 크기 대응
-- 최소 창 크기(1140×720)부터 2560px 와이드·세로 모니터까지 각 탭이 창 폭 안에 배치됩니다. 좁으면 버튼·칩·슬라이더가 다음 줄로 넘어가고, 공간이 부족한 보기 모드 버튼은 드롭다운으로 바뀌며, 2단 배치는 세로로 쌓입니다. 창이 낮으면 탭 내용이 세로로 스크롤됩니다.
-- `cargo test`의 `ui::layout_tests`가 세 탭을 여러 폭에서 그려 넘침이 없는지 검사합니다.
-- 앱이 비정상 종료되면 원인이 `%LOCALAPPDATA%\CMCPrivateQuantTerminal\crash.log`에 남습니다(릴리스 빌드는 콘솔이 없음).
+### 03 Alerts · MCP Hub
+- **Custom Condition Alerts**: Define asset, metric, and threshold rules delivered to Telegram, Discord, and WhatsApp.
+  - Metrics: `1h Change`, `24h Change`, `Tick-to-Tick Change`, `Change vs Ref Price` (e.g. vs entry price), `Last Price`, `Volume vs Avg (%)`, `24h Volume`, `Anomaly Z-Score`
+  - Comparators: `At Least (≥)`, `At Most (≤)`, `Abs At Least (±)` — e.g. `BTC · 1h Change |val| ≥ 5%`, `ETH · Last Price ≤ $2,500`, `PAXG · Change vs Ref Price ≥ +10%`
+  - Trigger modes: `Once on Cross` (re-arms only after leaving the condition) or `Repeat While Active` (every cooldown period)
+  - Quick presets (`+ 1h ±5%` · `+ 24h ±10%` · `+ Vol 2x Avg` · `+ Price Cross`), live match preview, and **threshold proximity progress bar (`%` + remaining gap)** per rule (price and reference-price rules automatically overlay horizontal guide lines on Tab `01` price charts).
+- **Messenger Integrations**: Telegram Bot (`sendMessage` HTML), Discord Webhook (Rich Embed), WhatsApp (`Meta Cloud API` template messages / `CallMeBot · Custom Webhook`).
+  - Meta only delivers business-initiated messages outside the 24h customer-service window via **approved templates**. Provide a template name with one `{{1}}` body variable.
+  - Retries once only on transient failures (network errors, 5xx, 429) while honoring `retry_after` on 429; permanent 4xx errors (bad token or `chat_id`) fail immediately.
+  - Strips request URLs and redacts tokens/webhook secrets from delivery error messages before writing to memory or SQLite, and scrubs legacy log entries on startup.
+- **CMC Credit Budget**: Uses the user-configured interval (60s–1h) as a floor and **automatically stretches polling intervals** using `/v1/key/info` remaining credits and reset timestamp so monthly quota lasts until reset. Tracks actual credit burn via `status.credit_count` (~3 credits per anomaly poll, ~6 credits per liquidity refresh) and pauses automatic polling once credits reach the reserve floor (1% of monthly limit, min 50).
+  - Reference: On the Basic plan (15,000 credits/month), a fixed 15s interval would exhaust the entire month in ~20 hours.
+- **Local MCP Bridge** `127.0.0.1:8787`: `GET /mcp/anomalies`, `GET /mcp/liquidity`, `POST /mcp` (JSON-RPC 2.0 with batch support; `GET /mcp` returns 405), `symbol` and `min_abs_z` filters, and strict local `Host` validation.
 
-## 키보드 단축키
-- `1` / `2` / `3`: 워크스페이스 전환
-- `Space`: 실시간 스트림 일시정지 / 재개
-- `R`: 현재 화면 즉시 새로고침(크레딧 사용)
-- `↑` / `↓`: 정렬·필터 순서 기준 종목 또는 비교 자산 이동
+## CoinMarketCap API Usage
 
-## 실행 및 테스트
+All CMC calls go through `CmcApiClient` in [`src/data/cmc_client.rs`](src/data/cmc_client.rs), which sends `X-CMC_PRO_API_KEY`, retries only network errors / 5xx / 429, and sums `status.credit_count` from every response so the credit budget uses what CMC actually charged.
+
+| Endpoint | Used for | Where | Credits seen |
+|---|---|---|---|
+| `GET /v1/key/info` | Monthly credit limit, credits left, reset time → polling interval stretch and reserve stop ([`credit_budget.rs`](src/data/credit_budget.rs)) | `fetch_key_info` | 0 |
+| `GET /v1/cryptocurrency/listings/latest?limit=N&convert=USD` | Watchlist spot prices, 24h volume and 1h/24h change for the anomaly engine (Tab 01) | `fetch_latest_ticks_with_diagnostics` | 1 |
+| `GET /v1/cryptocurrency/quotes/latest?symbol=PAXG,XAUT,ONDO,USDY,ETH,BTC,SOL,USDC,USDT&convert=USD` | Reference price and total volume per asset for the liquidity tab; USDT row is the USDT→USD conversion rate | `fetch_live_liquidity_with_diagnostics` | 1 |
+| `GET /v4/dex/spot-pairs/latest?dex_slug=…&network_slug=…` | DEX pools on Uniswap v3 (Ethereum, Arbitrum) and Raydium (Solana): DEX anomaly rows and on-chain venues | `fetch_dex_pools` | 1 per call |
+| `GET /v4/dex/spot-pairs/latest?dex_slug=uniswap-v3&network_slug=ethereum&base_asset_symbol=PAXG` (and `ONDO`) | Targeted RWA pools for the cross-venue comparison | `fetch_targeted_asset_dex_pools` | 1 per call |
+
+One anomaly poll costs about 3 credits (listings + 2 DEX calls) and one liquidity refresh about 6 (quotes + 5 DEX calls). CEX books from Binance, Bybit, OKX, Kraken and Bitfinex come from their own public APIs (no CMC credits) and are compared against the CMC reference price.
+
+### Live-call evidence
+Captured on 2026-12-05 with a real key (the key itself is not in the repository or in these files):
+- [`docs/api-evidence/qa_04_live_run.txt`](docs/api-evidence/qa_04_live_run.txt) — output of `cargo test --test qc_qa_suite -- --ignored qa_04 --nocapture`: key info, spot + DEX poll (18 tickers), ingestion into the Z-score engine, and a cross-venue liquidity report for 8 assets with every venue quote.
+- [`docs/api-evidence/cmc_quotes_latest_PAXG.json`](docs/api-evidence/cmc_quotes_latest_PAXG.json) — trimmed `/v1/cryptocurrency/quotes/latest` response.
+- [`docs/api-evidence/cmc_dex_spot_pairs_PAXG.json`](docs/api-evidence/cmc_dex_spot_pairs_PAXG.json) — trimmed `/v4/dex/spot-pairs/latest` response with the observations below.
+- [`docs/api-evidence/cmc_dex_spot_pairs_without_dex_slug_400.json`](docs/api-evidence/cmc_dex_spot_pairs_without_dex_slug_400.json) — the 400 returned without `dex_slug`.
+
+### What the API made possible
+- One key covers both centralized spot data and on-chain DEX pools, so a CEX-vs-DEX basis for tokenized gold (PAXG, XAUT) and other RWAs comes from a single provider plus free exchange tickers.
+- `status.credit_count` on every response and `/v1/key/info` (free) let the app measure its real burn and stretch the polling interval so a 15,000-credit month does not run out early. A fixed 15 s interval would use the whole month in about 20 hours.
+- `last_updated` on each quote lets the anomaly engine normalize returns by the real sample interval instead of the poll timer.
+
+### Where the API got in the way
+- **Targeted DEX queries need `dex_slug`.** `base_asset_symbol=PAXG` with only `network_slug` returns `400 "Please provide either a dex id or dex slug."` The first version swallowed that error, so the RWA DEX lookups never returned anything until the slug was added.
+- **Percent units differ between endpoints.** `/v4/dex/spot-pairs/latest` `percent_change_price_*` are fractions (median `0.0238` across liquid PAXG pools) while `/v1/cryptocurrency/quotes/latest` `percent_change_24h` was `2.68` (already percent) in the same minute. The client multiplies DEX values by 100.
+- **`limit` is not applied to the targeted DEX query.** `limit=2` with `base_asset_symbol=PAXG` returned 57 pools, 13 of them with no price; the client filters out pools without price or volume.
+- **Venue coverage is thin.** The exchanges the app can identify (5 CEX books + the DEX pools it queries) explain only about 12–21% of the CMC 24h volume for most assets (6% for USDC in the run above). The remainder is shown as an aggregate estimate and excluded from HHI, so concentration is marked "reference only" when coverage is below 50%. A per-exchange volume breakdown would close this gap.
+- **Near-simultaneous identical DEX requests are cached.** A second identical DEX call sent right after the first comes back from cache with `credit_count: 0`, so credit accounting has to read `status.credit_count` instead of counting requests.
+
+## Security & Persistence
+- Messenger tokens/webhooks and the CMC API key are stored in **Windows Credential Manager** and never written to `terminal_settings.json`.
+- On first launch, `CMC_API_KEY` in `.env` is migrated to Credential Manager. **Because `.env` is plaintext and this folder may sync via OneDrive**, removing the key line from `.env` afterward is recommended (the app displays a notice on startup and never deletes user files).
+- Streaming statistics, anomaly events, liquidity snapshots, and delivery logs are persisted asynchronously to `%LOCALAPPDATA%\CMCPrivateQuantTerminal\quant_terminal.db` (SQLite WAL) for instant warm-start on relaunch. Trackers unseen for over 6 hours are pruned, capped at 64 active trackers.
+
+## Responsive Window Layout
+- Every workspace fits cleanly within the viewport from the minimum window size (1140×720) up to 2560px ultra-wide and portrait monitors. Narrow rows wrap chips, buttons, and sliders automatically, segmented controls collapse into dropdowns when space is tight, two-column cards stack vertically, and short windows scroll vertically.
+- `ui::layout_tests` in `cargo test` renders all three tabs across multiple widths in both themes to verify zero horizontal overflow.
+- Unhandled panics or eframe startup errors are logged to `%LOCALAPPDATA%\CMCPrivateQuantTerminal\crash.log` (release builds run without a console window).
+
+## Keyboard Shortcuts
+- `1` / `2` / `3`: Switch workspace
+- `Space`: Pause / resume live stream
+- `R`: Refresh current workspace immediately (consumes credits)
+- `T`: Toggle Ice-Azure Light ↔ Deep Sapphire Dark theme
+- `↑` / `↓`: Step through watchlist assets (following active filter/sort) or liquidity assets
+
+## Build & Test
 ```powershell
-# 릴리스 빌드 (target\release\cmc_private_quant_terminal.exe)
+# Release build (target\release\cmc_private_quant_terminal.exe)
 cargo build --release
 Copy-Item target\release\cmc_private_quant_terminal.exe "target\release\CMC Private Quant Terminal.exe"
 
-# 테스트 (실제 CMC를 부르는 라이브 테스트는 기본 제외)
+# Run test suite (live network CMC test excluded by default)
 cargo test
 
-# 라이브 CMC 테스트 (CMC_API_KEY 필요, 약 9 크레딧 사용)
+# Live CMC integration test (requires CMC_API_KEY, uses ~9 credits)
 cargo test --test qc_qa_suite -- --ignored qa_04
 ```

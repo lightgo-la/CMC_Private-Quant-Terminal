@@ -1,0 +1,145 @@
+# cargo test --test qc_qa_suite -- --ignored qa_04 --nocapture
+# Run 2026-12-05 13:31 UTC against pro-api.coinmarketcap.com (Basic plan key, ~9 credits)
+
+
+running 1 test
+[QA-04.1] Live CMC Key Info OK (698ms): 14576/15000 monthly credits left
+[QA-04.2] Live CMC Spot+DEX Poll OK (1856ms): 18 tickers received
+[QA-04.3] Live CMC -> Welford/Rolling Ingestion OK (18 trackers)
+    -> LIVE PAXG (9 venues + 2 residual): Vol=$349.42M, HHI=159 (coverage 21%), Spread=62.8bps, Risk=4.7
+         Binance                PAXG/USDT              $3743.84     +1.9 bps
+         uniswap-v3 (ed42)      PAXG/XAUt              $3741.42     -4.6 bps
+         uniswap-v3 (4082)      PAXG/USDC              $3741.42     -4.6 bps
+         Kraken                 PAXG/USD               $3743.85     +1.9 bps
+         OKX                    PAXG/USDT              $3744.76     +4.4 bps
+         uniswap-v3 (c0c4)      PAXG/USDC              $3736.39    -18.0 bps
+         uniswap-v3 (66dd)      PAXG/WETH              $3740.96     -5.8 bps
+         uniswap-v3 (aa3e)      PAXG/XAUt              $3750.49    +19.6 bps
+         uniswap-v3 (f337)      PAXG/USDT              $3727.08    -42.9 bps
+    -> LIVE XAUT (6 venues + 2 residual): Vol=$379.51M, HHI=37 (coverage 12%), Spread=99.5bps, Risk=28.7
+         OKX                    XAUT/USDT              $3742.87     +3.5 bps
+         Bybit                  XAUT/USDT              $3743.15     +4.3 bps
+         uniswap-v3 (6f73)      XAUt/WETH              $3744.77     +8.6 bps
+         uniswap-v3 (e5da)      XAUt/USDT              $3728.59    -34.6 bps
+         Bitfinex               XAUT/USD               $3765.70    +64.6 bps
+         uniswap-v3 (0791)      XAUt/USDT              $3730.90    -28.5 bps
+    -> LIVE USDY (1 venues + 2 residual): Vol=$2.27M, HHI=0 (coverage 0%), Spread=0.0bps, Risk=30.0
+         Bybit                  USDY/USDT               $1.1531     +0.0 bps
+    -> LIVE ONDO (4 venues + 2 residual): Vol=$236.03M, HHI=78 (coverage 16%), Spread=8.4bps, Risk=19.4
+         Binance                ONDO/USDT               $0.2112     -1.0 bps
+         Bybit                  ONDO/USDT               $0.2113     +3.7 bps
+         OKX                    ONDO/USDT               $0.2112     -1.0 bps
+         Kraken                 ONDO/USD                $0.2111     -4.6 bps
+    -> LIVE ETH (37 venues + 2 residual): Vol=$40.10B, HHI=62 (coverage 14%), Spread=138.3bps, Risk=63.7
+         Binance                ETH/USDT               $1282.20     -4.9 bps
+         OKX                    ETH/USDT               $1282.35     -3.7 bps
+         Bybit                  ETH/USDT               $1282.50     -2.5 bps
+         Kraken                 ETH/USD                $1281.45    -10.7 bps
+         Bitfinex               ETH/USD                $1291.20    +65.3 bps
+         uniswap-v3 (fa36)      WETH/USDT              $1289.97    +55.7 bps
+         uniswap-v3-arbitrum (e8d0) WETH/USDC              $1279.50    -26.0 bps
+         uniswap-v3 (97f6)      WETH/USDT              $1289.97    +55.7 bps
+         uniswap-v3 (9b93)      WETH/weETH             $1273.59    -72.0 bps
+         uniswap-v3 (cae3)      WETH/weETH             $1273.59    -72.0 bps
+         uniswap-v3-arbitrum (396a) WETH/ARB               $1289.97    +55.7 bps
+         uniswap-v3-arbitrum (c79d) WETH/USD₮0             $1282.16     -5.2 bps
+         uniswap-v3-arbitrum (b57c) WETH/USDC              $1278.48    -33.9 bps
+         uniswap-v3 (0e9b)      WETH/USDT              $1289.77    +54.1 bps
+         uniswap-v3 (0c7b)      WETH/cbBTC             $1290.94    +63.3 bps
+         uniswap-v3-arbitrum (3882) WETH/GMX               $1287.67    +37.8 bps
+         uniswap-v3-arbitrum (d907) WETH/LINK              $1289.69    +53.5 bps
+         uniswap-v3-arbitrum (a443) WETH/USDC              $1289.97    +55.7 bps
+         uniswap-v3-arbitrum (62ff) WETH/LINK              $1289.97    +55.7 bps
+         uniswap-v3-arbitrum (16fe) WETH/rETH              $1290.19    +57.4 bps
+         uniswap-v3 (3cc7)      WETH/ONDO              $1289.97    +55.7 bps
+         uniswap-v3 (3598)      WETH/SOL               $1289.87    +54.9 bps
+         uniswap-v3 (8189)      WETH/ETHFI             $1290.94    +63.3 bps
+         uniswap-v3 (9819)      WETH/SPCXon            $1287.67    +37.8 bps
+         uniswap-v3-arbitrum (eb29) WETH/UNI               $1289.97    +55.7 bps
+         uniswap-v3-arbitrum (4f4d) WETH/USDC              $1289.97    +55.7 bps
+         uniswap-v3-arbitrum (595f) WETH/USDC              $1280.14    -21.0 bps
+         uniswap-v3-arbitrum (beaa) WETH/AAVE              $1290.94    +63.3 bps
+         uniswap-v3-arbitrum (3cf4) WETH/USD₮0             $1278.96    -30.2 bps
+         uniswap-v3-arbitrum (36b0) WETH/GRT               $1289.97    +55.7 bps
+         uniswap-v3-arbitrum (db65) WETH/rETH              $1290.19    +57.4 bps
+         uniswap-v3-arbitrum (6c1b) WETH/DAI               $1289.97    +55.7 bps
+         uniswap-v3-arbitrum (ea24) WETH/AAVE              $1290.19    +57.4 bps
+         uniswap-v3-arbitrum (8f00) WETH/ARB               $1290.94    +63.3 bps
+         uniswap-v3-arbitrum (767d) WETH/NST               $1290.19    +57.4 bps
+         raydium (uGHb)         WETH/wSOL              $1280.63    -17.1 bps
+         uniswap-v3-arbitrum (d2ad) WETH/ATH               $1289.97    +55.7 bps
+    -> LIVE BTC (35 venues + 1 residual): Vol=$111.19B, HHI=58 (coverage 13%), Spread=309.8bps, Risk=70.0
+         Binance                BTC/USDT              $41745.39     +2.1 bps
+         OKX                    BTC/USDT              $41751.38     +3.5 bps
+         Bybit                  BTC/USDT              $41750.18     +3.2 bps
+         Kraken                 BTC/USD               $41743.80     +1.7 bps
+         Bitfinex               BTC/USD               $41939.00    +48.5 bps
+         uniswap-v3 (20c0)      WBTC/WETH             $41668.76    -16.3 bps
+         uniswap-v3-arbitrum (299c) WBTC/WETH             $41755.35     +4.5 bps
+         uniswap-v3 (e124)      WBTC/cbBTC            $41448.12    -69.1 bps
+         uniswap-v3 (83b2)      WBTC/USDT             $41479.85    -61.5 bps
+         uniswap-v3 (425b)      WBTC/USDT             $41620.74    -27.8 bps
+         uniswap-v3 (bc35)      WBTC/USDC             $41393.86    -82.1 bps
+         uniswap-v3-arbitrum (b44f) WBTC/USDC             $41449.82    -68.7 bps
+         uniswap-v3 (62ed)      WBTC/WETH             $41077.64   -157.9 bps
+         uniswap-v3 (363b)      WBTC/cirBTC           $40678.77   -253.5 bps
+         uniswap-v3-arbitrum (7203) WBTC/USD₮0            $41452.86    -68.0 bps
+         uniswap-v3 (b672)      WBTC/kBTC             $40857.97   -210.5 bps
+         uniswap-v3-arbitrum (0386) WBTC/cbBTC            $41396.30    -81.6 bps
+         uniswap-v3 (e718)      WBTC/WETH             $41675.53    -14.7 bps
+         uniswap-v3 (6460)      WBTC/LBTC             $41140.72   -142.8 bps
+         uniswap-v3-arbitrum (f73d) WBTC/USDC             $41466.53    -64.7 bps
+         uniswap-v3-arbitrum (6166) WBTC/USDC             $41445.62    -69.7 bps
+         uniswap-v3 (3afe)      WBTC/cbBTC            $41449.80    -68.7 bps
+         uniswap-v3 (57ad)      WBTC/XAUt             $41386.12    -84.0 bps
+         uniswap-v3-arbitrum (a22d) WBTC/WETH             $41544.09    -46.2 bps
+         uniswap-v3-arbitrum (660a) WBTC/tBTC             $41379.95    -85.5 bps
+         uniswap-v3-arbitrum (747e) WBTC/ARB              $41437.36    -71.7 bps
+         uniswap-v3 (937a)      WBTC/BBTC             $41619.66    -28.0 bps
+         uniswap-v3 (16cc)      WBTC/SolvBTC          $41750.01     +3.2 bps
+         uniswap-v3-arbitrum (029b) WBTC/tBTC             $41448.12    -69.1 bps
+         uniswap-v3-arbitrum (e6bf) WBTC/RBTC             $40857.97   -210.5 bps
+         uniswap-v3-arbitrum (46e7) WBTC/LINK             $41550.59    -44.6 bps
+         uniswap-v3-arbitrum (0d80) WBTC/EVA              $41388.99    -83.3 bps
+         uniswap-v3-arbitrum (8e45) WBTC/cbBTC            $40854.90   -211.3 bps
+         uniswap-v3-arbitrum (fa23) WBTC/DAI              $41550.59    -44.6 bps
+         uniswap-v3-arbitrum (1339) WBTC/USD₮0            $41777.97     +9.9 bps
+    -> LIVE SOL (9 venues + 2 residual): Vol=$11.61B, HHI=64 (coverage 13%), Spread=74.2bps, Risk=3.5
+         Binance                SOL/USDT                $54.200     -0.3 bps
+         OKX                    SOL/USDT                $54.200     -0.3 bps
+         Bybit                  SOL/USDT                $54.200     -0.3 bps
+         Kraken                 SOL/USD                 $54.200     -0.3 bps
+         Bitfinex               SOL/USD                 $54.519    +58.5 bps
+         raydium (srmt)         wSOL/BOME               $54.118    -15.5 bps
+         uniswap-v3-arbitrum (49ee) SOL/WETH                $54.327    +23.2 bps
+         raydium (Wb4F)         wSOL/FARTBOY            $54.160     -7.7 bps
+         raydium (7gtw)         wSOL/retire             $54.182     -3.7 bps
+    -> LIVE USDC (22 venues + 2 residual): Vol=$41.65B, HHI=6 (coverage 6%), Spread=184.7bps, Risk=2.0
+         uniswap-v3 (e6d8)      USDC/WETH               $1.0087    +54.8 bps
+         Bybit                  USDC/USDT               $0.9998    -33.7 bps
+         OKX                    USDC/USDT               $0.9998    -33.3 bps
+         uniswap-v3 (5640)      USDC/WETH               $1.0089    +56.8 bps
+         Kraken                 USDC/USD                $0.9998    -33.7 bps
+         uniswap-v3 (27c6)      USDC/USDT               $0.9997    -35.1 bps
+         uniswap-v3 (939f)      USDC/WETH               $1.0068    +36.1 bps
+         uniswap-v3 (4c0f)      USDC/COMP               $0.9998    -33.7 bps
+         raydium (YQo2)         USDC/wSOL               $0.9998    -33.8 bps
+         uniswap-v3-arbitrum (eef6) USDC/USD₮0              $1.0001    -31.1 bps
+         uniswap-v3 (d4bf)      USDC/USDT               $1.0001    -30.8 bps
+         uniswap-v3-arbitrum (0503) USDC/DAI                $0.9998    -33.8 bps
+         uniswap-v3 (c387)      USDC/WETH               $0.9906   -125.6 bps
+         uniswap-v3-arbitrum (84f3) USDC/GMX                $0.9998    -33.9 bps
+         uniswap-v3-arbitrum (393f) USDC/USDC               $0.9998    -33.9 bps
+         uniswap-v3-arbitrum (7584) USDC/AAVE               $0.9998    -33.9 bps
+         uniswap-v3-arbitrum (6bfa) USDC/UNI                $1.0001    -31.1 bps
+         uniswap-v3-arbitrum (880e) USDC/GMX                $0.9997    -34.5 bps
+         uniswap-v3-arbitrum (b3df) USDC/OPSBTC             $1.0009    -22.8 bps
+         raydium (Z9ix)         USDC/mSOL               $0.9998    -33.8 bps
+         uniswap-v3-arbitrum (83cc) USDC/MXNB               $1.0000    -31.6 bps
+         raydium (Lsm1)         USDC/SHDW               $0.9998    -33.7 bps
+[QA-04.4] Live CMC RWA/Cross-Chain Liquidity OK (1873ms, 8 assets)
+[QA-04.5] Live CMC MCP/JSON Export Integrity OK (5/5 Live QA PASSED)
+test qa_04_live_cmc_api_5_scenarios ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 4.45s
+

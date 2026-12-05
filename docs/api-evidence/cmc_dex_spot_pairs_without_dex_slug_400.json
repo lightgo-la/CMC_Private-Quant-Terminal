@@ -1,0 +1,12 @@
+{
+  "request": "GET /v4/dex/spot-pairs/latest?network_slug=ethereum&base_asset_symbol=PAXG&limit=2   (no dex_slug)",
+  "response": {
+    "status": {
+      "timestamp": "2026-12-05T13:32:09.033Z",
+      "error_code": "400",
+      "error_message": "Please provide either a dex id or dex slug.",
+      "elapsed": 0,
+      "credit_count": 0
+    }
+  }
+}

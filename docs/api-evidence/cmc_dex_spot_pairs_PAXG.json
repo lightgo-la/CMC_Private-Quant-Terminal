@@ -1,0 +1,54 @@
+{
+  "request": "GET /v4/dex/spot-pairs/latest?dex_slug=uniswap-v3&network_slug=ethereum&base_asset_symbol=PAXG&limit=2",
+  "status": {
+    "timestamp": "2026-12-05T13:32:07.483Z",
+    "error_code": "0",
+    "error_message": "",
+    "credit_count": 1
+  },
+  "observed": {
+    "pools_returned_despite_limit_2": 57,
+    "pools_with_volume_over_10k_usd": 6,
+    "median_percent_change_price_24h": 0.02375,
+    "cmc_quotes_latest_percent_change_24h_same_minute": 2.678100365571,
+    "reading": "DEX percent_change_price_* are fractions (0.024 = 2.4%), while /v1/cryptocurrency/quotes/latest percent_change_* are already percent."
+  },
+  "data[0..2] (fields trimmed)": [
+    {
+      "name": "PAXG/XAUt",
+      "dex_slug": "uniswap-v3",
+      "network_slug": "Ethereum",
+      "base_asset_symbol": "PAXG",
+      "quote_asset_symbol": "XAUt",
+      "contract_address": "0xc756bba710d45647715079ce50aa16aab36ded42",
+      "last_updated": "2026-12-05T13:26:23.000Z",
+      "quote[0]": {
+        "price": 3741.4195342305807,
+        "price_by_quote_asset": 1.0006228261278627,
+        "volume_24h": 9678364.302225204,
+        "liquidity": 5941638.922202107,
+        "percent_change_price_1h": -0.0272,
+        "percent_change_price_24h": 0.024,
+        "last_updated": "2026-12-05T13:26:23.000Z"
+      }
+    },
+    {
+      "name": "PAXG/USDC",
+      "dex_slug": "uniswap-v3",
+      "network_slug": "Ethereum",
+      "base_asset_symbol": "PAXG",
+      "quote_asset_symbol": "USDC",
+      "contract_address": "0x5ae13baaef0620fdae1d355495dc51a17adb4082",
+      "last_updated": "2026-12-05T13:26:23.000Z",
+      "quote[0]": {
+        "price": 3741.4195342305807,
+        "price_by_quote_asset": 3742.2299700876574,
+        "volume_24h": 7186559.385963918,
+        "liquidity": 1963956.4141095313,
+        "percent_change_price_1h": -0.002,
+        "percent_change_price_24h": 0.0341,
+        "last_updated": "2026-12-05T13:26:23.000Z"
+      }
+    }
+  ]
+}
