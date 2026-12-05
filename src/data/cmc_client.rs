@@ -121,7 +121,7 @@ impl CmcApiClient {
             let resp = match send_res {
                 Ok(r) => r,
                 Err(e) => {
-                    last_err = format!("{label} 요청 실패: {}", e.without_url());
+                    last_err = format!("{label} request failed: {}", e.without_url());
                     continue;
                 }
             };
@@ -130,14 +130,14 @@ impl CmcApiClient {
             let code = status.as_u16();
             // 5xx is transient; 429 is a per-minute quota, so an immediate retry only burns quota.
             if code >= 500 && attempt == 0 {
-                last_err = format!("{label} 일시 지연 (HTTP {code})");
+                last_err = format!("{label} transient error (HTTP {code})");
                 continue;
             }
 
             let body: Value = resp
                 .json()
                 .await
-                .map_err(|e| format!("{label} JSON 파싱 실패: {}", e.without_url()))?;
+                .map_err(|e| format!("{label} JSON parse failed: {}", e.without_url()))?;
 
             if let Some(c) = body.pointer("/status/credit_count").and_then(Value::as_u64) {
                 self.credits_used.fetch_add(c, Ordering::Relaxed);
@@ -149,9 +149,9 @@ impl CmcApiClient {
                     .and_then(Value::as_str)
                     .unwrap_or("API error");
                 if code == 429 {
-                    return Err(format!("{label} 분당 요청 한도 초과 (HTTP 429): {msg}"));
+                    return Err(format!("{label} per-minute rate limit exceeded (HTTP 429): {msg}"));
                 }
-                return Err(format!("{label} 오류 ({code}): {msg}"));
+                return Err(format!("{label} error ({code}): {msg}"));
             }
             return Ok(body);
         }
@@ -160,7 +160,7 @@ impl CmcApiClient {
 
     pub async fn fetch_key_info(&self) -> Result<(CmcKeyInfo, u128), String> {
         if !self.has_key() {
-            return Err("CMC API Key가 설정되어 있지 않습니다.".into());
+            return Err("CMC API key is not configured.".into());
         }
         let start = Instant::now();
         let url = format!("{CMC_BASE_URL}/v1/key/info");
@@ -206,7 +206,7 @@ impl CmcApiClient {
         limit: usize,
     ) -> Result<(Vec<MarketTick>, LiveFetchDiagnostics), String> {
         if !self.has_key() {
-            return Err("CMC API Key가 비어 있습니다.".into());
+            return Err("CMC API key is empty.".into());
         }
 
         let start = Instant::now();
@@ -215,7 +215,6 @@ impl CmcApiClient {
             "{CMC_BASE_URL}/v1/cryptocurrency/listings/latest?limit={limit}&convert=USD"
         );
 
-        // Execute CMC Spot and multi-chain DEX requests concurrently instead of serially
         let (spot_res, eth_dex_res, sol_dex_res) = tokio::join!(
             self.get_cmc_json_with_retry(&spot_url, "CMC Spot"),
             self.fetch_dex_pools("uniswap-v3", "ethereum"),
@@ -360,7 +359,7 @@ impl CmcApiClient {
         &self,
     ) -> Result<(Vec<AssetMarketsSnapshot>, LiveFetchDiagnostics), String> {
         if !self.has_key() {
-            return Err("CMC API Key가 비어 있습니다.".into());
+            return Err("CMC API key is empty.".into());
         }
         let start = Instant::now();
         let now = Utc::now().to_rfc3339();
@@ -406,7 +405,6 @@ impl CmcApiClient {
         let mut spot_map: HashMap<String, SpotReference> = HashMap::new();
         if let Some(obj) = q_body.get("data").and_then(Value::as_object) {
             for (_k, item) in obj {
-                // Handle both object-per-symbol and array-per-symbol shapes cleanly
                 let node = if let Some(first) = item.as_array().and_then(|a| a.first()) {
                     first
                 } else {
@@ -495,7 +493,7 @@ impl CmcApiClient {
         let (usdt_usd, usdt_src) = resolve_usdt_usd_rate(spot_map.get("USDT"), &direct_cex);
         if usdt_src == UsdtRateSource::AssumedPar {
             partial_warnings.push(
-                "USDT/USD 환산 기준을 받지 못해 1.0으로 가정했습니다 (USDT 호가 괴리가 스프레드에 섞일 수 있음)"
+                "USDT/USD reference unavailable; assumed 1.00 (USDT peg deviation may enter spread)"
                     .into(),
             );
         }
@@ -562,7 +560,7 @@ impl CmcApiClient {
 
         let elapsed_ms = start.elapsed().as_millis();
         if snapshots.is_empty() {
-            Err("CMC Live 유동성 스냅샷을 생성하지 못했습니다.".into())
+            Err("Failed to build CMC live liquidity snapshots.".into())
         } else {
             Ok((
                 snapshots,
@@ -844,11 +842,11 @@ async fn fetch_binance_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>,
             .get(url)
             .send()
             .await
-            .map_err(|e| format!("연결 실패 ({e})"))?;
+            .map_err(|e| format!("connection failed ({e})"))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        let arr: Vec<Value> = resp.json().await.map_err(|e| format!("파싱 실패 ({e})"))?;
+        let arr: Vec<Value> = resp.json().await.map_err(|e| format!("parse failed ({e})"))?;
         let mut out = Vec::new();
         for item in arr {
             let sym = item.get("symbol").and_then(Value::as_str).unwrap_or("");
@@ -885,7 +883,7 @@ async fn fetch_binance_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>,
     };
     timeout(DIRECT_VENUE_TIMEOUT, fut)
         .await
-        .map_err(|_| "타임아웃".to_string())?
+        .map_err(|_| "timeout".to_string())?
 }
 
 async fn fetch_bybit_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, String> {
@@ -895,11 +893,11 @@ async fn fetch_bybit_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, S
             .get(url)
             .send()
             .await
-            .map_err(|e| format!("연결 실패 ({e})"))?;
+            .map_err(|e| format!("connection failed ({e})"))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        let body: Value = resp.json().await.map_err(|e| format!("파싱 실패 ({e})"))?;
+        let body: Value = resp.json().await.map_err(|e| format!("parse failed ({e})"))?;
         let mut out = Vec::new();
         if let Some(arr) = body.pointer("/result/list").and_then(Value::as_array) {
             for item in arr {
@@ -941,7 +939,7 @@ async fn fetch_bybit_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, S
     };
     timeout(DIRECT_VENUE_TIMEOUT, fut)
         .await
-        .map_err(|_| "타임아웃".to_string())?
+        .map_err(|_| "timeout".to_string())?
 }
 
 async fn fetch_okx_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, String> {
@@ -951,11 +949,11 @@ async fn fetch_okx_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, Str
             .get(url)
             .send()
             .await
-            .map_err(|e| format!("연결 실패 ({e})"))?;
+            .map_err(|e| format!("connection failed ({e})"))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        let body: Value = resp.json().await.map_err(|e| format!("파싱 실패 ({e})"))?;
+        let body: Value = resp.json().await.map_err(|e| format!("parse failed ({e})"))?;
         let mut out = Vec::new();
         if let Some(arr) = body.get("data").and_then(Value::as_array) {
             for item in arr {
@@ -997,7 +995,7 @@ async fn fetch_okx_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, Str
     };
     timeout(DIRECT_VENUE_TIMEOUT, fut)
         .await
-        .map_err(|_| "타임아웃".to_string())?
+        .map_err(|_| "timeout".to_string())?
 }
 
 async fn fetch_kraken_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, String> {
@@ -1007,11 +1005,11 @@ async fn fetch_kraken_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, 
             .get(url)
             .send()
             .await
-            .map_err(|e| format!("연결 실패 ({e})"))?;
+            .map_err(|e| format!("connection failed ({e})"))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        let body: Value = resp.json().await.map_err(|e| format!("파싱 실패 ({e})"))?;
+        let body: Value = resp.json().await.map_err(|e| format!("parse failed ({e})"))?;
         let mut out = Vec::new();
         if let Some(obj) = body.get("result").and_then(Value::as_object) {
             for (k, item) in obj {
@@ -1064,7 +1062,7 @@ async fn fetch_kraken_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, 
     };
     timeout(DIRECT_VENUE_TIMEOUT, fut)
         .await
-        .map_err(|_| "타임아웃".to_string())?
+        .map_err(|_| "timeout".to_string())?
 }
 
 async fn fetch_bitfinex_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>, String> {
@@ -1074,11 +1072,11 @@ async fn fetch_bitfinex_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>
             .get(url)
             .send()
             .await
-            .map_err(|e| format!("연결 실패 ({e})"))?;
+            .map_err(|e| format!("connection failed ({e})"))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        let rows: Vec<Value> = resp.json().await.map_err(|e| format!("파싱 실패 ({e})"))?;
+        let rows: Vec<Value> = resp.json().await.map_err(|e| format!("parse failed ({e})"))?;
         let mut out = Vec::new();
         for row in rows {
             let Some(arr) = row.as_array() else {
@@ -1115,17 +1113,24 @@ async fn fetch_bitfinex_spot_quotes(http: &Client) -> Result<Vec<DirectCexQuote>
     };
     timeout(DIRECT_VENUE_TIMEOUT, fut)
         .await
-        .map_err(|_| "타임아웃".to_string())?
+        .map_err(|_| "timeout".to_string())?
 }
 
-/// UTF-8 safe tail character extractor (prevents multi-byte boundary panics).
 fn extract_char_tail(s: &str, tail_chars: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() > tail_chars + 1 {
-        chars[chars.len() - tail_chars..].iter().collect()
-    } else {
-        s.to_string()
+    if tail_chars == 0 {
+        return String::new();
     }
+    let mut rev = s.char_indices().rev();
+    let Some((start_byte, _)) = rev.nth(tail_chars - 1) else {
+        return s.to_string();
+    };
+    if rev.nth(0).is_some() && start_byte > 0 {
+        let prev_count_gt_one = s[..start_byte].chars().nth(1).is_some();
+        if prev_count_gt_one {
+            return s[start_byte..].to_string();
+        }
+    }
+    s.to_string()
 }
 
 /// CMC v4 DEX `percent_change_price_*` fields are fractions (verified against the
@@ -1249,7 +1254,7 @@ mod tests {
     #[test]
     fn test_extract_char_tail_handles_multibyte_utf8_safely() {
         assert_eq!(extract_char_tail("0x9988aabb12cd", 4), "12cd");
-        assert_eq!(extract_char_tail("풀주소_가나다라마바", 4), "다라마바");
+        assert_eq!(extract_char_tail("pool_Δσ±≥≤≈", 4), "±≥≤≈");
         assert_eq!(extract_char_tail("abc", 4), "abc");
     }
 

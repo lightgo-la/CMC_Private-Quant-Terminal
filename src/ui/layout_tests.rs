@@ -11,13 +11,15 @@ use crate::mcp::BridgeBindState;
 use crate::stats::liquidity::{analyze_asset_liquidity, AssetLiquidityReport, MarketQuote, MarketType};
 use crate::stats::online::AssetAnomalyTracker;
 use crate::ui::anomaly_tab::{
-    render_anomaly_tab, AnomalyChartView, AnomalyViewContext, MultiZMetric, WatchlistFilter,
-    WatchlistSortState,
+    render_anomaly_tab, tracker_comparison_key, AnomalyChartView, AnomalyViewContext, MultiZMetric,
+    WatchlistFilter, WatchlistSortState,
 };
 use crate::ui::liquidity_tab::{render_liquidity_tab, BoxPlotViewMode, LiquiditySortState, LiquidityViewContext};
 use crate::ui::mcp_settings_tab::{render_mcp_settings_tab, HubViewContext};
+use crate::ui::theme::{apply_terminal_theme, TerminalTheme};
 use egui::{Pos2, Rect, Vec2};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 
 /// Central-panel widths: window widths 1140 (minimum), 1366, 1600, 1920, 2560 and a portrait
 /// 1300 px window, minus the 240 px navigation rail and the panel margins.
@@ -74,17 +76,78 @@ fn reports() -> Vec<AssetLiquidityReport> {
                 volume_24h_usd: 2e8,
                 aggregate: true,
             });
-            analyze_asset_liquidity((*sym).into(), format!("{sym} Token"), "RWA · Tokenized Gold".into(), &quotes)
+            let prev = analyze_asset_liquidity(
+                (*sym).into(),
+                format!("{sym} Token"),
+                "RWA · Tokenized Gold".into(),
+                &quotes,
+            );
+            quotes[0].price_usd *= 1.0012;
+            let mut rep = analyze_asset_liquidity(
+                (*sym).into(),
+                format!("{sym} Token"),
+                if *sym == "USDC" {
+                    "Stablecoin · USD Peg".into()
+                } else {
+                    "RWA · Tokenized Gold".into()
+                },
+                &quotes,
+            );
+            rep.record_delta_from(Some(&prev));
+            rep
         })
         .collect()
 }
 
+fn sample_anomalies() -> VecDeque<AnomalyEvent> {
+    vec![
+        AnomalyEvent {
+            id: 1,
+            timestamp_utc: "2026-12-05T07:10:00Z".into(),
+            symbol: "BTC".into(),
+            name: "Bitcoin".into(),
+            source: "CMC Spot".into(),
+            price_usd: 100.2,
+            volume_24h_usd: 1.5e9,
+            welford_vol_z: 3.1,
+            rolling_vol_z: 2.9,
+            welford_price_z: 2.8,
+            rolling_price_z: 3.2,
+            max_abs_z: 3.2,
+            volume_vs_mean_ratio: 2.1,
+            trigger_reason: "Simultaneous volume & return spike (Vol & Return Z breach)".into(),
+        },
+        AnomalyEvent {
+            id: 2,
+            timestamp_utc: "2026-12-05T07:12:00Z".into(),
+            symbol: "ETH".into(),
+            name: "Ethereum".into(),
+            source: "CMC Spot".into(),
+            price_usd: 198.4,
+            volume_24h_usd: 1.1e9,
+            welford_vol_z: 1.4,
+            rolling_vol_z: 1.2,
+            welford_price_z: -2.9,
+            rolling_price_z: -3.1,
+            max_abs_z: 3.1,
+            volume_vs_mean_ratio: 1.3,
+            trigger_reason: "Return volatility anomaly (Log-Return Z breach)".into(),
+        },
+    ]
+    .into()
+}
+
 /// Renders `f` in a central panel of `width` for a few frames (helpers remember sizes across
 /// frames) and returns (used width, available width) of the last frame.
-fn measure(width: f32, height: f32, mut f: impl FnMut(&mut egui::Ui)) -> (f32, f32) {
+fn measure_themed(
+    width: f32,
+    height: f32,
+    theme: TerminalTheme,
+    mut f: impl FnMut(&mut egui::Ui),
+) -> (f32, f32) {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    crate::ui::theme::apply_institutional_theme(&ctx);
+    apply_terminal_theme(&ctx, theme);
     let mut out = (0.0, 0.0);
     let mut offenders: Vec<String> = Vec::new();
     for _ in 0..4 {
@@ -135,9 +198,14 @@ fn assert_fits(tab: &str, width: f32, (used, avail): (f32, f32)) {
     );
 }
 
+fn measure(width: f32, height: f32, f: impl FnMut(&mut egui::Ui)) -> (f32, f32) {
+    measure_themed(width, height, TerminalTheme::IceAzureLight, f)
+}
+
 #[test]
 fn liquidity_tab_fits_every_window_width() {
     let reports = reports();
+    let trackers = trackers();
     for &w in &CONTENT_WIDTHS {
         for (full_width, drawer) in [(false, false), (true, true)] {
             let mut sel = 0usize;
@@ -155,6 +223,8 @@ fn liquidity_tab_fits_every_window_width() {
                         has_api_key: true,
                         in_flight_rwa: false,
                         reports: &reports,
+                        trackers: &trackers,
+                        z_threshold: 2.5,
                         selected_idx: &mut sel,
                         boxplot_mode: &mut mode,
                         compared_assets: &mut compared,
@@ -174,8 +244,24 @@ fn liquidity_tab_fits_every_window_width() {
 #[test]
 fn anomaly_tab_fits_every_window_width() {
     let trackers = trackers();
+    let reports = reports();
+    let anomalies = sample_anomalies();
+    let mut custom_rule = CustomAlertRule::new(1);
+    custom_rule.symbol_filter = "BTC".into();
+    custom_rule.metric = crate::alerts::CustomMetric::PriceUsd;
+    custom_rule.threshold = 101.5;
+    let custom_rules = vec![custom_rule];
+    let mut flashes: HashMap<String, (Instant, i8)> = HashMap::new();
+    flashes.insert(tracker_comparison_key(&trackers[0]), (Instant::now(), 1));
+
     for &w in &CONTENT_WIDTHS {
-        for (view, drawer) in [(AnomalyChartView::Dual, false), (AnomalyChartView::MultiAssetZScore, true)] {
+        for (view, drawer) in [
+            (AnomalyChartView::Dual, false),
+            (AnomalyChartView::MarketHeatmap, false),
+            (AnomalyChartView::MultiAssetZScore, true),
+            (AnomalyChartView::CrossSectionalQuadrant, false),
+            (AnomalyChartView::SingleFocus, false),
+        ] {
             let mut sel = 0usize;
             let mut z = 2.5;
             let mut win = 20usize;
@@ -206,7 +292,11 @@ fn anomaly_tab_fits_every_window_width() {
                         pin_selected_in_compare: &mut pin,
                         sort_state: &mut sort,
                         search_query: &mut q,
-                        total_anomalies: 3,
+                        total_anomalies: anomalies.len(),
+                        anomalies: &anomalies,
+                        liquidity_reports: &reports,
+                        custom_rules: &custom_rules,
+                        tick_flashes: &flashes,
                         cached_mcp_json: "{}",
                         alert_rule: &mut rule,
                         channels: &channels,
@@ -220,6 +310,90 @@ fn anomaly_tab_fits_every_window_width() {
 }
 
 #[test]
+fn dark_theme_fits_narrow_and_wide_windows() {
+    let trackers = trackers();
+    let reports = reports();
+    let anomalies = sample_anomalies();
+    let custom_rules = vec![CustomAlertRule::new(1)];
+    let flashes: HashMap<String, (Instant, i8)> = HashMap::new();
+
+    for &w in &[CONTENT_WIDTHS[0], CONTENT_WIDTHS[3]] {
+        let mut sel = 0usize;
+        let mut z = 2.5;
+        let mut win = 20usize;
+        let mut filter = WatchlistFilter::All;
+        let mut chart = AnomalyChartView::MarketHeatmap;
+        let mut metric = MultiZMetric::RobustMadZ;
+        let mut compared: Vec<String> = Vec::new();
+        let mut pin = true;
+        let mut sort = WatchlistSortState::default();
+        let mut q = String::new();
+        let mut rule = AnomalyAlertRule::default();
+        let channels = AlertChannelsConfig::default();
+        let mut show_drawer = true;
+        let m = measure_themed(w, 900.0, TerminalTheme::DeepSapphireDark, |ui| {
+            render_anomaly_tab(
+                ui,
+                AnomalyViewContext {
+                    has_api_key: true,
+                    in_flight_ticks: false,
+                    trackers: &trackers,
+                    selected_idx: &mut sel,
+                    z_threshold: &mut z,
+                    rolling_window: &mut win,
+                    filter_mode: &mut filter,
+                    chart_view: &mut chart,
+                    multi_z_metric: &mut metric,
+                    compared_keys: &mut compared,
+                    pin_selected_in_compare: &mut pin,
+                    sort_state: &mut sort,
+                    search_query: &mut q,
+                    total_anomalies: anomalies.len(),
+                    anomalies: &anomalies,
+                    liquidity_reports: &reports,
+                    custom_rules: &custom_rules,
+                    tick_flashes: &flashes,
+                    cached_mcp_json: "{}",
+                    alert_rule: &mut rule,
+                    channels: &channels,
+                    show_alert_drawer: &mut show_drawer,
+                },
+            );
+        });
+        assert_fits("anomaly dark", w, m);
+
+        let mut l_sel = 7usize; // USDC with peg badge
+        let mut mode = BoxPlotViewMode::AllAssetsDeviationBps;
+        let mut l_comp: Vec<String> = Vec::new();
+        let mut fw = false;
+        let mut l_sort = LiquiditySortState::default();
+        let mut l_rule = LiquidityAlertRule::default();
+        let mut l_drawer = false;
+        let m_liq = measure_themed(w, 900.0, TerminalTheme::DeepSapphireDark, |ui| {
+            render_liquidity_tab(
+                ui,
+                LiquidityViewContext {
+                    has_api_key: true,
+                    in_flight_rwa: false,
+                    reports: &reports,
+                    trackers: &trackers,
+                    z_threshold: 2.5,
+                    selected_idx: &mut l_sel,
+                    boxplot_mode: &mut mode,
+                    compared_assets: &mut l_comp,
+                    full_width_chart: &mut fw,
+                    sort_state: &mut l_sort,
+                    alert_rule: &mut l_rule,
+                    channels: &channels,
+                    show_alert_drawer: &mut l_drawer,
+                },
+            );
+        });
+        assert_fits("liquidity dark", w, m_liq);
+    }
+}
+
+#[test]
 fn alert_hub_tab_fits_every_window_width() {
     let trackers = trackers();
     let anomalies: VecDeque<AnomalyEvent> = VecDeque::new();
@@ -227,9 +401,9 @@ fn alert_hub_tab_fits_every_window_width() {
         timestamp_utc: "2026-12-05T07:00:00Z".into(),
         channel: ChannelKind::Telegram,
         symbol: "BTC".into(),
-        title: "[CMC 조건 알림] BTC · 1시간 변동률 +5.40%".into(),
+        title: "[CMC Rule Alert] BTC · 1h Change +5.40%".into(),
         success: false,
-        detail: "HTTP 400 · chat not found → chat_id를 확인하고 봇에게 먼저 메시지를 보내세요".into(),
+        detail: "HTTP 400 · chat not found → Verify chat_id and send a message to the bot first".into(),
     }]
     .into();
     for &w in &CONTENT_WIDTHS {

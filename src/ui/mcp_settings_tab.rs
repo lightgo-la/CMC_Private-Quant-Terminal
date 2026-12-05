@@ -7,11 +7,9 @@ use crate::mcp::BridgeBindState;
 use crate::stats::online::AssetAnomalyTracker;
 use crate::ui::custom_alerts::render_custom_alerts_card;
 use crate::ui::theme::{
-    accent_bar, card_frame, gold_action_button, insight_banner, live_dot, section_heading,
-    buttons_room, leading_trailing_row, plain_columns, segmented_control, status_pill, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON,
-    ACCENT_CYAN, ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD, ACCENT_GOLD_METALLIC,
-    ACCENT_TELEGRAM, ACCENT_VIOLET, ACCENT_WHATSAPP, BG_INSET, BORDER_SUBTLE, TEXT_GOLD_STRONG,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    accent_bar, buttons_room, card_frame_in, gold_action_button, insight_banner,
+    leading_trailing_row, live_dot, palette, plain_columns, section_heading, segmented_control,
+    status_pill, ToastKind, ToastNotice, ACCENT_DISCORD, ACCENT_TELEGRAM, ACCENT_WHATSAPP,
 };
 use crate::ui::{format_price, format_timestamp_hms, format_usd_compact};
 use egui::{CornerRadius, CursorIcon, Id, Key, Margin, ProgressBar, RichText, ScrollArea, Stroke, Ui};
@@ -79,29 +77,30 @@ pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSetti
         }
     }
 
+    let pal = palette(ui);
     let ready_ch = ctx.channels.ready_count();
     let (banner_accent, badge_text, subtext) = match ctx.mcp_bind_state {
         BridgeBindState::Listening => (
             if ready_ch > 0 {
-                ACCENT_EMERALD
+                pal.accent_emerald
             } else {
-                ACCENT_GOLD
+                pal.accent_gold
             },
-            format!("알림 채널 {ready_ch}개 활성 · MCP :{}", ctx.mcp_port),
+            format!("{ready_ch} Channel(s) Ready · MCP :{}", ctx.mcp_port),
             format!(
-                "이상치(|Z| ≥ {:.1}σ) 및 유동성 Box Plot 조건 충족 시 지정된 메신저로 즉시 푸시되며, 로컬 MCP 브릿지(127.0.0.1:{})가 정상 수신 대기 중입니다.",
+                "Anomaly (|Z| ≥ {:.1}σ) and liquidity box-plot triggers push instantly to configured messengers; local MCP bridge (127.0.0.1:{}) is listening.",
                 ctx.z_threshold, ctx.mcp_port
             ),
         ),
         BridgeBindState::Starting => (
-            ACCENT_GOLD,
-            format!("알림 채널 {ready_ch}개 · MCP 초기화 중"),
-            "로컬 MCP 브릿지 소켓을 초기화하고 있습니다.".to_string(),
+            pal.accent_gold,
+            format!("{ready_ch} Channel(s) · MCP Starting"),
+            "Initializing local MCP bridge socket.".to_string(),
         ),
         BridgeBindState::Failed(err) => (
-            ACCENT_AMBER,
-            format!("알림 채널 {ready_ch}개 · MCP 포트 충돌"),
-            format!("메신저 알림은 정상 작동합니다. 로컬 MCP 포트 안내: {err}"),
+            pal.accent_amber,
+            format!("{ready_ch} Channel(s) · MCP Port Conflict"),
+            format!("Messenger alerts remain active. Local MCP port notice: {err}"),
         ),
     };
 
@@ -109,22 +108,22 @@ pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSetti
         ui,
         banner_accent,
         &badge_text,
-        "메신저 멀티채널 알림 허브 & 로컬 LLM 브릿지",
+        "Multichannel Messenger Alert Hub & Local LLM Bridge",
         &subtext,
         |ui| {
             if ui
-                .button("MCP JSON 복사")
+                .button("Copy MCP JSON")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
                 ui.ctx().copy_text(ctx.cached_mcp_json.to_string());
                 actions.new_toast = Some(ToastNotice::new(
-                    "MCP 컨텍스트 JSON을 클립보드에 복사했습니다.",
+                    "Copied MCP context JSON to clipboard.",
                     ToastKind::Success,
                 ));
             }
             if ui
-                .button("JSON 파일 저장")
+                .button("Save JSON File")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
@@ -207,8 +206,9 @@ fn render_messenger_channels_card(
     let reveal_id = Id::new("messenger_reveal_secrets");
     let mut reveal_secrets: bool = ui.data(|d| d.get_temp(reveal_id)).unwrap_or(false);
 
-    card_frame().show(ui, |ui| {
-        accent_bar(ui, ACCENT_GOLD);
+    let pal = palette(ui);
+    card_frame_in(ui).show(ui, |ui| {
+        accent_bar(ui, pal.accent_gold);
         leading_trailing_row(
             ui,
             "messenger_card_head",
@@ -216,17 +216,17 @@ fn render_messenger_channels_card(
             |ui| {
                 section_heading(
                     ui,
-                    "메신저 알림 채널 연동 (Telegram · Discord · WhatsApp)",
-                    ACCENT_GOLD,
+                    "Messenger Alert Channels (Telegram · Discord · WhatsApp)",
+                    pal.accent_gold,
                 );
-                status_pill(ui, "OS 암호화 금고", ACCENT_EMERALD);
+                status_pill(ui, "OS Credential Vault", pal.accent_emerald);
             },
             |ui| {
                 if ui
                     .small_button(if reveal_secrets {
-                        "토큰 숨김"
+                        "Hide Tokens"
                     } else {
-                        "토큰 표시"
+                        "Show Tokens"
                     })
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
@@ -240,17 +240,17 @@ fn render_messenger_channels_card(
         ui.add_space(5.0_f32);
 
         let tg_lbl = if channels.telegram.is_ready() {
-            "Telegram (활성)"
+            "Telegram (Ready)"
         } else {
             "Telegram"
         };
         let dc_lbl = if channels.discord.is_ready() {
-            "Discord (활성)"
+            "Discord (Ready)"
         } else {
             "Discord"
         };
         let wa_lbl = if channels.whatsapp.is_ready() {
-            "WhatsApp (활성)"
+            "WhatsApp (Ready)"
         } else {
             "WhatsApp"
         };
@@ -274,7 +274,7 @@ fn render_messenger_channels_card(
                     if ui
                         .checkbox(
                             &mut channels.telegram.enabled,
-                            RichText::new("Telegram Bot 알림 수신 사용").strong(),
+                            RichText::new("Enable Telegram Bot Alerts").strong(),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .changed()
@@ -284,34 +284,34 @@ fn render_messenger_channels_card(
                     status_pill(
                         ui,
                         if channels.telegram.is_ready() {
-                            "연동 준비됨"
+                            "Ready"
                         } else if channels.telegram.is_configured() {
-                            "대기 중"
+                            "Standby"
                         } else {
-                            "키 입력 필요"
+                            "Credentials Needed"
                         },
                         if channels.telegram.is_ready() {
                             ACCENT_TELEGRAM
                         } else {
-                            TEXT_MUTED
+                            pal.text_muted
                         },
                     );
                 });
                 ui.label(
-                    RichText::new("BotFather에서 발급받은 Bot Token과 수신할 개인·그룹 Chat ID를 입력합니다.")
+                    RichText::new("Enter your BotFather token and the destination personal or group Chat ID.")
                         .size(11.0_f32)
-                        .color(TEXT_MUTED),
+                        .color(pal.text_muted),
                 );
                 ui.add_space(4.0_f32);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Bot Token:").size(11.5_f32).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Bot Token:").size(11.5_f32).color(pal.text_secondary));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut channels.telegram.bot_token)
                                 .password(!reveal_secrets)
                                 .desired_width(ui.available_width())
-                                .hint_text("예: 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"),
+                                .hint_text("e.g. 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"),
                         )
                         .changed()
                     {
@@ -319,18 +319,18 @@ fn render_messenger_channels_card(
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Chat ID:    ").size(11.5_f32).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Chat ID:    ").size(11.5_f32).color(pal.text_secondary));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut channels.telegram.chat_id)
-                                .desired_width((ui.available_width() - buttons_room(ui, &["Telegram 테스트"])).max(120.0_f32))
-                                .hint_text("예: -100192837465 또는 개인 Chat ID"),
+                                .desired_width((ui.available_width() - buttons_room(ui, &["Test Telegram"])).max(120.0_f32))
+                                .hint_text("e.g. -100192837465 or personal Chat ID"),
                         )
                         .changed()
                     {
                         actions.channels_changed = true;
                     }
-                    if gold_action_button(ui, "Telegram 테스트", false) {
+                    if gold_action_button(ui, "Test Telegram", false) {
                         actions.test_single_channel = Some(ChannelKind::Telegram);
                     }
                 });
@@ -340,7 +340,7 @@ fn render_messenger_channels_card(
                     if ui
                         .checkbox(
                             &mut channels.discord.enabled,
-                            RichText::new("Discord 리치 카드(Embed) 웹훅 사용").strong(),
+                            RichText::new("Enable Discord Rich Embed Webhook").strong(),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .changed()
@@ -350,40 +350,40 @@ fn render_messenger_channels_card(
                     status_pill(
                         ui,
                         if channels.discord.is_ready() {
-                            "연동 준비됨"
+                            "Ready"
                         } else if channels.discord.is_configured() {
-                            "대기 중"
+                            "Standby"
                         } else {
-                            "URL 필요"
+                            "URL Needed"
                         },
                         if channels.discord.is_ready() {
                             ACCENT_DISCORD
                         } else {
-                            TEXT_MUTED
+                            pal.text_muted
                         },
                     );
                 });
                 ui.label(
-                    RichText::new("디스코드 채널 설정 → 연동(Integrations) → 웹후크 URL을 등록합니다.")
+                    RichText::new("Register a webhook URL from Discord Channel Settings → Integrations → Webhooks.")
                         .size(11.0_f32)
-                        .color(TEXT_MUTED),
+                        .color(pal.text_muted),
                 );
                 ui.add_space(4.0_f32);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Webhook:").size(11.5_f32).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Webhook:").size(11.5_f32).color(pal.text_secondary));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut channels.discord.webhook_url)
                                 .password(!reveal_secrets)
-                                .desired_width((ui.available_width() - buttons_room(ui, &["Discord 테스트"])).max(120.0_f32))
+                                .desired_width((ui.available_width() - buttons_room(ui, &["Test Discord"])).max(120.0_f32))
                                 .hint_text("https://discord.com/api/webhooks/..."),
                         )
                         .changed()
                     {
                         actions.channels_changed = true;
                     }
-                    if gold_action_button(ui, "Discord 테스트", false) {
+                    if gold_action_button(ui, "Test Discord", false) {
                         actions.test_single_channel = Some(ChannelKind::Discord);
                     }
                 });
@@ -393,7 +393,7 @@ fn render_messenger_channels_card(
                     if ui
                         .checkbox(
                             &mut channels.whatsapp.enabled,
-                            RichText::new("WhatsApp 실시간 메시지 사용").strong(),
+                            RichText::new("Enable WhatsApp Live Alerts").strong(),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .changed()
@@ -404,7 +404,7 @@ fn render_messenger_channels_card(
                         ui,
                         &mut channels.whatsapp.provider,
                         &[
-                            (WhatsAppProvider::CallMeBotOrWebhook, "CallMeBot / 웹훅"),
+                            (WhatsAppProvider::CallMeBotOrWebhook, "CallMeBot / Webhook"),
                             (WhatsAppProvider::MetaCloudApi, "Meta Cloud API"),
                         ],
                     ) {
@@ -413,19 +413,19 @@ fn render_messenger_channels_card(
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("수신 번호:").size(11.5_f32).color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Recipient:").size(11.5_f32).color(pal.text_secondary));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut channels.whatsapp.recipient_phone)
                                 .desired_width(155.0_f32)
-                                .hint_text("국가코드 포함 (예: 821012345678)"),
+                                .hint_text("With country code (e.g. 14155552671)"),
                         )
                         .changed()
                     {
                         actions.channels_changed = true;
                     }
                     if channels.whatsapp.provider == WhatsAppProvider::MetaCloudApi {
-                        ui.label(RichText::new("Phone ID:").size(11.5_f32).color(TEXT_SECONDARY));
+                        ui.label(RichText::new("Phone ID:").size(11.5_f32).color(pal.text_secondary));
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut channels.whatsapp.phone_number_id)
@@ -441,27 +441,27 @@ fn render_messenger_channels_card(
 
                 if channels.whatsapp.provider == WhatsAppProvider::MetaCloudApi {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("템플릿:").size(11.5_f32).color(TEXT_SECONDARY));
+                        ui.label(RichText::new("Template:").size(11.5_f32).color(pal.text_secondary));
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut channels.whatsapp.meta_template_name)
                                     .desired_width(150.0_f32)
-                                    .hint_text("승인된 템플릿 이름"),
+                                    .hint_text("Approved template name"),
                             )
                             .on_hover_text(
-                                "Meta는 24시간 대화 창 밖에서 먼저 보내는 메시지를 승인된 템플릿으로만 전달합니다.\n\
-                                 본문에 {{1}} 변수 하나가 있는 템플릿을 만들어 이름을 넣으세요. 비우면 일반 텍스트로 보냅니다.",
+                                "Meta only delivers business-initiated messages outside the 24h window via approved templates.\n\
+                                 Create a template with one {{1}} body variable and enter its name here. Leave blank for plain text.",
                             )
                             .changed()
                         {
                             actions.channels_changed = true;
                         }
-                        ui.label(RichText::new("언어:").size(11.5_f32).color(TEXT_SECONDARY));
+                        ui.label(RichText::new("Lang:").size(11.5_f32).color(pal.text_secondary));
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut channels.whatsapp.meta_template_lang)
                                     .desired_width(48.0_f32)
-                                    .hint_text("ko"),
+                                    .hint_text("en"),
                             )
                             .changed()
                         {
@@ -470,9 +470,9 @@ fn render_messenger_channels_card(
                     });
                     if channels.whatsapp.meta_template_name.trim().is_empty() {
                         ui.label(
-                            RichText::new("템플릿 없이 보내면 수신자가 24시간 안에 먼저 메시지를 보낸 경우에만 전달됩니다.")
+                            RichText::new("Without a template, messages only deliver if the recipient messaged within the last 24 hours.")
                                 .size(10.5_f32)
-                                .color(ACCENT_AMBER),
+                                .color(pal.accent_amber),
                         );
                     }
                 }
@@ -480,26 +480,26 @@ fn render_messenger_channels_card(
                 ui.horizontal(|ui| {
                     let (key_label, key_hint) = match channels.whatsapp.provider {
                         WhatsAppProvider::MetaCloudApi => {
-                            ("Bearer 토큰:", "Meta Graph API Access Token")
+                            ("Bearer Token:", "Meta Graph API Access Token")
                         }
                         WhatsAppProvider::CallMeBotOrWebhook => (
-                            "API키/웹훅:",
-                            "CallMeBot API Key 또는 커스텀 https:// 웹훅 URL",
+                            "Key/Webhook:",
+                            "CallMeBot API Key or custom https:// webhook URL",
                         ),
                     };
-                    ui.label(RichText::new(key_label).size(11.5_f32).color(TEXT_SECONDARY));
+                    ui.label(RichText::new(key_label).size(11.5_f32).color(pal.text_secondary));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut channels.whatsapp.api_key_or_token)
                                 .password(!reveal_secrets)
-                                .desired_width((ui.available_width() - buttons_room(ui, &["WhatsApp 테스트"])).max(115.0_f32))
+                                .desired_width((ui.available_width() - buttons_room(ui, &["Test WhatsApp"])).max(115.0_f32))
                                 .hint_text(key_hint),
                         )
                         .changed()
                     {
                         actions.channels_changed = true;
                     }
-                    if gold_action_button(ui, "WhatsApp 테스트", false) {
+                    if gold_action_button(ui, "Test WhatsApp", false) {
                         actions.test_single_channel = Some(ChannelKind::WhatsApp);
                     }
                 });
@@ -527,29 +527,30 @@ fn render_cmc_api_and_mcp_card(
     input: CmcCardInput<'_>,
     actions: &mut McpSettingsActions,
 ) {
+    let pal = palette(ui);
     let rest_anom_url = format!("http://127.0.0.1:{}/mcp/anomalies", input.mcp_port);
     let rest_liq_url = format!("http://127.0.0.1:{}/mcp/liquidity", input.mcp_port);
     let rpc_url = format!("http://127.0.0.1:{}/mcp", input.mcp_port);
 
-    card_frame().show(ui, |ui| {
-        accent_bar(ui, ACCENT_GOLD_METALLIC);
-        ui.horizontal(|ui| {
+    card_frame_in(ui).show(ui, |ui| {
+        accent_bar(ui, pal.accent_gold_metallic);
+        ui.horizontal_wrapped(|ui| {
             section_heading(
                 ui,
-                "CoinMarketCap API · 크레딧 & MCP 엔드포인트",
-                ACCENT_GOLD_METALLIC,
+                "CoinMarketCap API · Credit Budget & MCP Endpoints",
+                pal.accent_gold_metallic,
             );
             status_pill(
                 ui,
                 if input.has_api_key {
-                    "CMC LIVE 전용"
+                    "CMC LIVE ONLY"
                 } else {
-                    "API Key 필요"
+                    "API Key Required"
                 },
                 if input.has_api_key {
-                    ACCENT_EMERALD
+                    pal.accent_emerald
                 } else {
-                    ACCENT_AMBER
+                    pal.accent_amber
                 },
             );
         });
@@ -562,14 +563,14 @@ fn render_cmc_api_and_mcp_card(
             let resp = ui.add(
                 egui::TextEdit::singleline(input.api_key)
                     .password(!reveal_key)
-                    .desired_width((ui.available_width() - buttons_room(ui, &["숨김", "연결 적용"])).max(120.0_f32))
-                    .hint_text("X-CMC_PRO_API_KEY 입력"),
+                    .desired_width((ui.available_width() - buttons_room(ui, &["Show", "Apply"])).max(120.0_f32))
+                    .hint_text("Enter X-CMC_PRO_API_KEY"),
             );
             if input.focus_api_key {
                 resp.request_focus();
             }
             if ui
-                .button(if reveal_key { "숨김" } else { "표시" })
+                .button(if reveal_key { "Hide" } else { "Show" })
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
@@ -579,7 +580,7 @@ fn render_cmc_api_and_mcp_card(
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if enter
                 || ui
-                    .button("연결 적용")
+                    .button("Apply")
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
             {
@@ -596,22 +597,22 @@ fn render_cmc_api_and_mcp_card(
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "월간 크레딧 잔여: {} / {}",
+                        "Monthly Credits Left: {} / {}",
                         info.credits_left_month, info.credit_limit_monthly
                     ))
                     .strong()
                     .size(12.0_f32)
-                    .color(TEXT_GOLD_STRONG),
+                    .color(pal.text_gold_strong),
                 );
                 if let Some(ms) = input.last_latency_ms {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        status_pill(ui, &format!("응답 {ms} ms"), ACCENT_VIOLET);
+                        status_pill(ui, &format!("RTT {ms} ms"), pal.accent_violet);
                     });
                 }
             });
             ui.add(
                 ProgressBar::new(1.0_f32 - used_frac)
-                    .fill(ACCENT_GOLD_METALLIC)
+                    .fill(pal.accent_gold_metallic)
                     .desired_height(8.5_f32),
             );
         }
@@ -619,16 +620,16 @@ fn render_cmc_api_and_mcp_card(
         ui.add_space(4.0_f32);
         let interval_range =
             credit_budget::MIN_INTERVAL_SECS as f32..=credit_budget::MAX_USER_INTERVAL_SECS as f32;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("이상치 폴링 간격:").size(11.5_f32).color(TEXT_SECONDARY));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Anomaly Poll Interval:").size(11.5_f32).color(pal.text_secondary));
             if ui
                 .add(
                     egui::Slider::new(input.poll_interval_secs, interval_range.clone())
                         .logarithmic(true)
-                        .suffix("초")
+                        .suffix("s")
                         .fixed_decimals(0),
                 )
-                .on_hover_text("CMC 시세는 60초마다 갱신되므로 60초보다 짧게 하면 같은 값을 다시 받아 크레딧만 씁니다.")
+                .on_hover_text("CMC listings update every 60s; polling faster only re-reads the same snapshot and burns credits.")
                 .changed()
             {
                 actions.poll_interval_changed = true;
@@ -641,7 +642,7 @@ fn render_cmc_api_and_mcp_card(
 
             if is_armed {
                 if ui
-                    .button(RichText::new("확인").strong().color(ACCENT_CRIMSON))
+                    .button(RichText::new("Confirm").strong().color(pal.accent_crimson))
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -649,29 +650,29 @@ fn render_cmc_api_and_mcp_card(
                     actions.reset_stats = true;
                 }
             } else if ui
-                .button("통계 초기화")
+                .button("Reset Stats")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
                 ui.data_mut(|d| d.insert_temp(confirm_id, now));
             }
         });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("유동성 갱신 간격:").size(11.5_f32).color(TEXT_SECONDARY));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Liquidity Refresh Interval:").size(11.5_f32).color(pal.text_secondary));
             if ui
                 .add(
                     egui::Slider::new(input.liquidity_interval_secs, interval_range)
                         .logarithmic(true)
-                        .suffix("초")
+                        .suffix("s")
                         .fixed_decimals(0),
                 )
-                .on_hover_text("유동성 알림을 켰을 때만 자동 갱신합니다 (회당 약 6 크레딧).")
+                .on_hover_text("Auto-refreshes only while Liquidity Alerts are enabled (~6 credits per refresh).")
                 .changed()
             {
                 actions.poll_interval_changed = true;
             }
             if !input.liquidity_auto_refresh {
-                ui.label(RichText::new("(유동성 알림 꺼짐 → 자동 갱신 안 함)").size(10.5_f32).color(TEXT_MUTED));
+                ui.label(RichText::new("(Liquidity alerts off → manual refresh only)").size(10.5_f32).color(pal.text_muted));
             }
         });
 
@@ -679,55 +680,55 @@ fn render_cmc_api_and_mcp_card(
         let (budget_text, budget_col) = if plan.exhausted {
             (
                 format!(
-                    "크레딧이 예비분({}) 이하라 자동 폴링을 멈췄습니다. 수동 갱신(R)만 가능합니다.",
+                    "Credits reached reserve floor ({}) — auto-polling paused. Manual refresh (R) remains available.",
                     plan.reserve_credits
                 ),
-                ACCENT_CRIMSON,
+                pal.accent_crimson,
             )
         } else if plan.stretch > 1.001 {
             (
                 format!(
-                    "크레딧 보호: 리셋까지 버티도록 간격을 ×{:.1} 늘렸습니다 → 이상치 {:.0}초{} · 예상 {:.0} cr/시간",
+                    "Credit guard: stretched intervals ×{:.1} until monthly reset → Anomaly {:.0}s{} · Est. {:.0} cr/h",
                     plan.stretch,
                     plan.tick_interval_secs,
                     plan.liquidity_interval_secs
-                        .map(|l| format!(" · 유동성 {l:.0}초"))
+                        .map(|l| format!(" · Liquidity {l:.0}s"))
                         .unwrap_or_default(),
                     plan.projected_credits_per_hour
                 ),
-                ACCENT_AMBER,
+                pal.accent_amber,
             )
         } else {
             (
                 format!(
-                    "실효 간격 이상치 {:.0}초{} · 예상 {:.0} cr/시간 (월 리셋까지 예산 안)",
+                    "Effective interval: Anomaly {:.0}s{} · Est. {:.0} cr/h (within monthly quota)",
                     plan.tick_interval_secs,
                     plan.liquidity_interval_secs
-                        .map(|l| format!(" · 유동성 {l:.0}초"))
+                        .map(|l| format!(" · Liquidity {l:.0}s"))
                         .unwrap_or_default(),
                     plan.projected_credits_per_hour
                 ),
-                TEXT_MUTED,
+                pal.text_muted,
             )
         };
         ui.label(RichText::new(budget_text).size(10.5_f32).color(budget_col));
 
         ui.horizontal_wrapped(|ui| {
-            status_pill(ui, "SQLite WAL 웜스타트", ACCENT_CYAN);
+            status_pill(ui, "SQLite WAL Warm-Start", pal.accent_cyan);
             ui.label(
                 RichText::new(input.sqlite_db_label)
                     .monospace()
                     .size(10.0_f32)
-                    .color(TEXT_MUTED),
+                    .color(pal.text_muted),
             );
         });
 
         ui.separator();
 
         for (tag, tag_col, url, desc) in [
-            ("REST(이상치)", ACCENT_EMERALD, &rest_anom_url, "이상치 REST URL"),
-            ("REST(유동성)", ACCENT_CYAN, &rest_liq_url, "유동성 REST URL"),
-            ("JSON-RPC 2.0", ACCENT_GOLD, &rpc_url, "MCP JSON-RPC URL"),
+            ("REST (Anomalies)", pal.accent_emerald, &rest_anom_url, "Anomaly REST URL"),
+            ("REST (Liquidity)", pal.accent_cyan, &rest_liq_url, "Liquidity REST URL"),
+            ("JSON-RPC 2.0", pal.accent_gold, &rpc_url, "MCP JSON-RPC URL"),
         ] {
             ui.horizontal(|ui| {
                 live_dot(ui, tag_col);
@@ -736,16 +737,16 @@ fn render_cmc_api_and_mcp_card(
                     RichText::new(url)
                         .monospace()
                         .size(10.5_f32)
-                        .color(TEXT_PRIMARY),
+                        .color(pal.text_primary),
                 );
                 if ui
-                    .small_button("복사")
+                    .small_button("Copy")
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
                     ui.ctx().copy_text(url.clone());
                     actions.new_toast = Some(ToastNotice::new(
-                        format!("{desc}을(를) 복사했습니다."),
+                        format!("Copied {desc} to clipboard."),
                         ToastKind::Success,
                     ));
                 }
@@ -761,15 +762,16 @@ fn render_right_inspector_card(
     cached_mcp_json: &str,
     actions: &mut McpSettingsActions,
 ) {
+    let pal = palette(ui);
     let tab_id = Id::new("mcp_right_inspector_tab");
     let mut tab: RightInspectorTab = ui
         .data(|d| d.get_temp(tab_id))
         .unwrap_or(RightInspectorTab::AlertLogs);
 
-    card_frame().show(ui, |ui| {
-        accent_bar(ui, ACCENT_GOLD_METALLIC);
-        let log_label = format!("알림 발송 로그 ({})", delivery_logs.len());
-        let tl_label = format!("이상치 타임라인 ({})", anomalies.len());
+    card_frame_in(ui).show(ui, |ui| {
+        accent_bar(ui, pal.accent_gold_metallic);
+        let log_label = format!("Delivery Log ({})", delivery_logs.len());
+        let tl_label = format!("Anomaly Timeline ({})", anomalies.len());
 
         let mut clear_logs = false;
         let mut clear_timeline = false;
@@ -781,7 +783,7 @@ fn render_right_inspector_card(
                 &[
                     (RightInspectorTab::AlertLogs, &log_label),
                     (RightInspectorTab::AnomalyTimeline, &tl_label),
-                    (RightInspectorTab::McpJsonPayload, "LLM용 MCP JSON"),
+                    (RightInspectorTab::McpJsonPayload, "MCP JSON"),
                 ],
             ) {
                 ui.data_mut(|d| d.insert_temp(tab_id, tab));
@@ -791,7 +793,7 @@ fn render_right_inspector_card(
             if tab_now == RightInspectorTab::AlertLogs
                 && !delivery_logs.is_empty()
                 && ui
-                    .small_button("로그 비우기")
+                    .small_button("Clear Log")
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
             {
@@ -799,7 +801,7 @@ fn render_right_inspector_card(
             } else if tab_now == RightInspectorTab::AnomalyTimeline
                 && !anomalies.is_empty()
                 && ui
-                    .small_button("타임라인 비우기")
+                    .small_button("Clear Timeline")
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
             {
@@ -827,16 +829,16 @@ fn render_right_inspector_card(
                             ui.add_space(28.0_f32);
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new("발송된 텔레그램 · 디스코드 · 왓츠앱 알림 이력이 없습니다.")
+                                    RichText::new("No Telegram, Discord, or WhatsApp alert deliveries yet.")
                                         .strong()
                                         .size(12.5_f32)
-                                        .color(TEXT_SECONDARY),
+                                        .color(pal.text_secondary),
                                 );
                                 ui.add_space(4.0_f32);
                                 ui.label(
-                                    RichText::new("좌측에서 채널 토큰·웹훅을 입력한 뒤 테스트 발송을 실행하거나,\n01 실시간 이상치 · 02 유동성 Box Plot 탭에서 조건 알림을 켜 보세요.")
+                                    RichText::new("Configure a channel token/webhook on the left and run a test send,\nor enable anomaly/liquidity alert rules in Tabs 01 and 02.")
                                         .size(11.0_f32)
-                                        .color(TEXT_MUTED),
+                                        .color(pal.text_muted),
                                 );
                             });
                         } else {
@@ -854,32 +856,32 @@ fn render_right_inspector_card(
                                         ))
                                         .monospace()
                                         .size(10.5_f32)
-                                        .color(TEXT_MUTED),
+                                        .color(pal.text_muted),
                                     );
                                     status_pill(ui, rec.channel.label(), ch_col);
                                     status_pill(
                                         ui,
-                                        if rec.success { "성공" } else { "실패" },
+                                        if rec.success { "Sent" } else { "Failed" },
                                         if rec.success {
-                                            ACCENT_EMERALD
+                                            pal.accent_emerald
                                         } else {
-                                            ACCENT_CRIMSON
+                                            pal.accent_crimson
                                         },
                                     );
                                     ui.label(
                                         RichText::new(&rec.title)
                                             .strong()
                                             .size(11.5_f32)
-                                            .color(TEXT_PRIMARY),
+                                            .color(pal.text_primary),
                                     );
                                 });
                                 ui.label(
                                     RichText::new(&rec.detail)
                                         .size(10.5_f32)
                                         .color(if rec.success {
-                                            TEXT_SECONDARY
+                                            pal.text_secondary
                                         } else {
-                                            ACCENT_CRIMSON
+                                            pal.accent_crimson
                                         }),
                                 );
                                 ui.separator();
@@ -896,9 +898,9 @@ fn render_right_inspector_card(
                             ui.add_space(28.0_f32);
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new("기록된 이상치 탐지 내역이 없습니다.")
+                                    RichText::new("No anomaly events recorded yet.")
                                         .size(12.0_f32)
-                                        .color(TEXT_MUTED),
+                                        .color(pal.text_muted),
                                 );
                             });
                         } else {
@@ -915,19 +917,28 @@ fn render_right_inspector_card(
                                     } else {
                                         ev.welford_price_z
                                     };
+                                let btn_col = if dom_price_z.abs() >= dom_vol_z.abs() {
+                                    if dom_price_z >= 0.0 {
+                                        pal.accent_emerald
+                                    } else {
+                                        pal.accent_crimson
+                                    }
+                                } else {
+                                    pal.accent_amber
+                                };
 
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new(format!("{hms} UTC"))
                                             .monospace()
                                             .size(10.5_f32)
-                                            .color(TEXT_MUTED),
+                                            .color(pal.text_muted),
                                     );
                                     if ui
                                         .small_button(
                                             RichText::new(&ev.symbol)
                                                 .strong()
-                                                .color(ACCENT_CRIMSON),
+                                                .color(btn_col),
                                         )
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .clicked()
@@ -937,17 +948,17 @@ fn render_right_inspector_card(
                                     }
                                     ui.label(
                                         RichText::new(format!(
-                                            "Max {:.2}σ (거래량 {:+.2}σ / 가격 {:+.2}σ)",
+                                            "Max {:.2}σ (Vol {:+.2}σ / Price {:+.2}σ)",
                                             ev.max_abs_z, dom_vol_z, dom_price_z
                                         ))
                                         .monospace()
                                         .size(11.0_f32)
-                                        .color(TEXT_PRIMARY),
+                                        .color(pal.text_primary),
                                     );
                                 });
                                 ui.label(
                                     RichText::new(format!(
-                                        "{} · 체결가 {} · 거래량 {} ({:.2}x) · {}",
+                                        "{} · Price {} · Vol {} ({:.2}x) · {}",
                                         ev.source,
                                         format_price(ev.price_usd),
                                         format_usd_compact(ev.volume_24h_usd),
@@ -955,7 +966,7 @@ fn render_right_inspector_card(
                                         ev.trigger_reason
                                     ))
                                     .size(10.5_f32)
-                                    .color(TEXT_SECONDARY),
+                                    .color(pal.text_secondary),
                                 );
                                 ui.separator();
                             }
@@ -964,8 +975,8 @@ fn render_right_inspector_card(
             }
             RightInspectorTab::McpJsonPayload => {
                 egui::Frame::NONE
-                    .fill(BG_INSET)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(pal.bg_inset)
+                    .stroke(Stroke::new(1.0_f32, pal.border_subtle))
                     .corner_radius(CornerRadius::same(9))
                     .inner_margin(Margin::same(11))
                     .show(ui, |ui| {
@@ -977,7 +988,7 @@ fn render_right_inspector_card(
                                     RichText::new(cached_mcp_json)
                                         .monospace()
                                         .size(11.0_f32)
-                                        .color(TEXT_PRIMARY),
+                                        .color(pal.text_primary),
                                 );
                             });
                     });

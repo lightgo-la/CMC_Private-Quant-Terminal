@@ -166,7 +166,7 @@ impl QuantPersistenceDb {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(path)
-            .map_err(|e| format!("SQLite 열기 실패 ({}): {e}", path.display()))?;
+            .map_err(|e| format!("Failed to open SQLite ({}): {e}", path.display()))?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
@@ -174,7 +174,7 @@ impl QuantPersistenceDb {
 
     pub fn open_in_memory() -> Result<Self, String> {
         let conn =
-            Connection::open_in_memory().map_err(|e| format!("SQLite 메모리 DB 실패: {e}"))?;
+            Connection::open_in_memory().map_err(|e| format!("In-memory SQLite failed: {e}"))?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
@@ -225,7 +225,7 @@ impl QuantPersistenceDb {
                  DELETE FROM anomaly_events WHERE mode != 'live';
                  DELETE FROM liquidity_snapshots WHERE mode != 'live';",
             )
-            .map_err(|e| format!("SQLite 스키마 초기화 실패: {e}"))
+            .map_err(|e| format!("SQLite schema initialization failed: {e}"))
     }
 
     pub fn load_warm_state(&self, max_age_secs: i64) -> WarmStartBundle {
@@ -322,7 +322,7 @@ impl QuantPersistenceDb {
         .map_err(|e| e.to_string())?;
         {
             let mut stmt = tx
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO tracker_snapshots (mode, ord_idx, symbol, source, tracker_json, updated_epoch_secs)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )
@@ -351,7 +351,7 @@ impl QuantPersistenceDb {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         {
             let mut stmt = tx
-                .prepare(
+                .prepare_cached(
                     "INSERT OR REPLACE INTO anomaly_events (mode, id, timestamp_utc, event_json, created_epoch_secs)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                 )
@@ -388,7 +388,7 @@ impl QuantPersistenceDb {
         .map_err(|e| e.to_string())?;
         {
             let mut stmt = tx
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO liquidity_snapshots (mode, ord_idx, symbol, report_json, updated_epoch_secs)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                 )
@@ -415,7 +415,7 @@ impl QuantPersistenceDb {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         {
             let mut stmt = tx
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO delivery_logs (timestamp_utc, record_json)
                      VALUES (?1, ?2)",
                 )
@@ -619,7 +619,7 @@ mod tests {
             rolling_price_z: 3.5,
             max_abs_z: 4.1,
             volume_vs_mean_ratio: 1.62,
-            trigger_reason: "거래량·가격 동시 급변".into(),
+            trigger_reason: "Simultaneous volume & return spike".into(),
         };
         db.append_anomalies(&[ev]).expect("append anomalies");
 
@@ -654,9 +654,9 @@ mod tests {
             timestamp_utc: "2026-12-05T01:05:01Z".into(),
             channel: ChannelKind::Telegram,
             symbol: "BTC".into(),
-            title: "[CMC 이상치 경보] BTC".into(),
+            title: "[CMC Anomaly Alert] BTC".into(),
             success: true,
-            detail: "전송 완료 (120ms)".into(),
+            detail: "Delivered (120ms)".into(),
         };
         db.append_delivery_logs(&[log]).expect("append logs");
 
@@ -680,7 +680,7 @@ mod tests {
             symbol: "BTC".into(),
             title: "t".into(),
             success: false,
-            detail: format!("연결 오류: error sending request for url (https://api.telegram.org/bot{token}/sendMessage)"),
+            detail: format!("Connection error: error sending request for url (https://api.telegram.org/bot{token}/sendMessage)"),
         };
         db.append_delivery_logs(&[leaked]).unwrap();
         assert_eq!(db.scrub_delivery_logs(std::slice::from_ref(&token)).unwrap(), 1);

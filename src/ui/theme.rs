@@ -1,9 +1,142 @@
+use crate::stats::online::SignalRegime;
 use egui::epaint::Shadow;
 use egui::{
     Align2, Area, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Margin, Order, Pos2, Rect,
     RichText, Sense, Stroke, Style, Ui, Vec2, Visuals,
 };
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TerminalTheme {
+    #[default]
+    IceAzureLight,
+    DeepSapphireDark,
+}
+
+impl TerminalTheme {
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::DeepSapphireDark)
+    }
+
+    pub fn toggle(&mut self) {
+        *self = match *self {
+            Self::IceAzureLight => Self::DeepSapphireDark,
+            Self::DeepSapphireDark => Self::IceAzureLight,
+        };
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::IceAzureLight => "Ice-Azure Light",
+            Self::DeepSapphireDark => "Deep Sapphire Dark",
+        }
+    }
+
+    pub fn toggle_button_label(self) -> &'static str {
+        match self {
+            Self::IceAzureLight => "Dark Theme (T)",
+            Self::DeepSapphireDark => "Light Theme (T)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ThemePalette {
+    pub dark: bool,
+    pub bg_canvas: Color32,
+    pub bg_header_bar: Color32,
+    pub bg_panel: Color32,
+    pub bg_card: Color32,
+    pub bg_elevated: Color32,
+    pub bg_inset: Color32,
+    pub bg_segment_track: Color32,
+    pub bg_gold_velvet: Color32,
+    pub border_subtle: Color32,
+    pub border_strong: Color32,
+    pub border_hairline: Color32,
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub text_muted: Color32,
+    pub text_gold_strong: Color32,
+    pub accent_gold: Color32,
+    pub accent_gold_metallic: Color32,
+    pub accent_cyan: Color32,
+    pub accent_emerald: Color32,
+    pub accent_amber: Color32,
+    pub accent_crimson: Color32,
+    pub accent_violet: Color32,
+    pub accent_rose: Color32,
+    pub accent_slate: Color32,
+}
+
+pub fn palette_for(dark: bool) -> ThemePalette {
+    if dark {
+        ThemePalette {
+            dark: true,
+            bg_canvas: Color32::from_rgb(9, 17, 32),
+            bg_header_bar: Color32::from_rgb(13, 24, 45),
+            bg_panel: Color32::from_rgb(12, 22, 41),
+            bg_card: Color32::from_rgb(17, 30, 55),
+            bg_elevated: Color32::from_rgb(25, 44, 78),
+            bg_inset: Color32::from_rgb(11, 21, 39),
+            bg_segment_track: Color32::from_rgb(11, 20, 37),
+            bg_gold_velvet: Color32::from_rgb(20, 36, 66),
+            border_subtle: Color32::from_rgb(40, 70, 118),
+            border_strong: Color32::from_rgb(82, 148, 250),
+            border_hairline: Color32::from_rgb(29, 51, 88),
+            text_primary: Color32::from_rgb(234, 244, 255),
+            text_secondary: Color32::from_rgb(168, 194, 230),
+            text_muted: Color32::from_rgb(114, 144, 186),
+            text_gold_strong: Color32::from_rgb(124, 186, 255),
+            accent_gold: Color32::from_rgb(76, 152, 255),
+            accent_gold_metallic: Color32::from_rgb(96, 168, 255),
+            accent_cyan: Color32::from_rgb(44, 198, 242),
+            accent_emerald: Color32::from_rgb(34, 208, 148),
+            accent_amber: Color32::from_rgb(248, 170, 48),
+            accent_crimson: Color32::from_rgb(248, 80, 108),
+            accent_violet: Color32::from_rgb(152, 136, 255),
+            accent_rose: Color32::from_rgb(236, 98, 162),
+            accent_slate: Color32::from_rgb(118, 150, 194),
+        }
+    } else {
+        ThemePalette {
+            dark: false,
+            bg_canvas: BG_CANVAS,
+            bg_header_bar: BG_HEADER_BAR,
+            bg_panel: BG_PANEL,
+            bg_card: BG_CARD,
+            bg_elevated: BG_ELEVATED,
+            bg_inset: BG_INSET,
+            bg_segment_track: BG_SEGMENT_TRACK,
+            bg_gold_velvet: BG_GOLD_VELVET,
+            border_subtle: BORDER_SUBTLE,
+            border_strong: BORDER_STRONG,
+            border_hairline: BORDER_HAIRLINE,
+            text_primary: TEXT_PRIMARY,
+            text_secondary: TEXT_SECONDARY,
+            text_muted: TEXT_MUTED,
+            text_gold_strong: TEXT_GOLD_STRONG,
+            accent_gold: ACCENT_GOLD,
+            accent_gold_metallic: ACCENT_GOLD_METALLIC,
+            accent_cyan: ACCENT_CYAN,
+            accent_emerald: ACCENT_EMERALD,
+            accent_amber: ACCENT_AMBER,
+            accent_crimson: ACCENT_CRIMSON,
+            accent_violet: ACCENT_VIOLET,
+            accent_rose: ACCENT_ROSE,
+            accent_slate: Color32::from_rgb(88, 120, 164),
+        }
+    }
+}
+
+pub fn palette(ui: &Ui) -> ThemePalette {
+    palette_for(ui.visuals().dark_mode)
+}
+
+pub fn palette_ctx(ctx: &egui::Context) -> ThemePalette {
+    palette_for(ctx.style().visuals.dark_mode)
+}
 
 pub const BG_CANVAS: Color32 = Color32::from_rgb(224, 237, 252);
 pub const BG_HEADER_BAR: Color32 = Color32::from_rgb(235, 244, 255);
@@ -83,19 +216,23 @@ impl ToastNotice {
 
     pub fn badge_label(&self) -> &'static str {
         match self.kind {
-            ToastKind::Success => "완료",
-            ToastKind::Info => "안내",
-            ToastKind::Error => "오류",
+            ToastKind::Success => "Done",
+            ToastKind::Info => "Info",
+            ToastKind::Error => "Error",
         }
     }
 }
 
-fn ambient_gold_shadow() -> Shadow {
+fn ambient_shadow(dark: bool) -> Shadow {
     Shadow {
         offset: [0, 3],
         blur: 14,
         spread: 0,
-        color: Color32::from_rgba_unmultiplied(14, 48, 108, 20),
+        color: if dark {
+            Color32::from_rgba_unmultiplied(0, 4, 14, 110)
+        } else {
+            Color32::from_rgba_unmultiplied(14, 48, 108, 20)
+        },
     }
 }
 
@@ -108,7 +245,12 @@ pub fn render_floating_toast(ctx: &egui::Context, toast_slot: &mut Option<ToastN
         return;
     }
 
-    let accent = toast.color();
+    let pal = palette_ctx(ctx);
+    let accent = match toast.kind {
+        ToastKind::Success => pal.accent_emerald,
+        ToastKind::Info => pal.accent_gold,
+        ToastKind::Error => pal.accent_crimson,
+    };
     let badge = toast.badge_label();
     let msg = toast.message.clone();
     let rem_frac = toast.remaining_fraction();
@@ -118,14 +260,23 @@ pub fn render_floating_toast(ctx: &egui::Context, toast_slot: &mut Option<ToastN
         .order(Order::Foreground)
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-20.0_f32, -20.0_f32))
         .show(ctx, |ui| {
+            let fill = if pal.dark {
+                Color32::from_rgba_unmultiplied(19, 34, 62, 250)
+            } else {
+                Color32::from_rgba_unmultiplied(240, 247, 255, 252)
+            };
             let resp = Frame::NONE
-                .fill(Color32::from_rgba_unmultiplied(240, 247, 255, 252))
-                .stroke(Stroke::new(1.3_f32, BORDER_STRONG))
+                .fill(fill)
+                .stroke(Stroke::new(1.3_f32, pal.border_strong))
                 .shadow(Shadow {
                     offset: [0, 6],
                     blur: 20,
                     spread: 0,
-                    color: Color32::from_rgba_unmultiplied(12, 42, 98, 40),
+                    color: if pal.dark {
+                        Color32::from_rgba_unmultiplied(0, 4, 14, 140)
+                    } else {
+                        Color32::from_rgba_unmultiplied(12, 42, 98, 40)
+                    },
                 })
                 .corner_radius(CornerRadius::same(11))
                 .inner_margin(Margin::symmetric(15, 11))
@@ -137,10 +288,10 @@ pub fn render_floating_toast(ctx: &egui::Context, toast_slot: &mut Option<ToastN
                             RichText::new(&msg)
                                 .size(12.0_f32)
                                 .strong()
-                                .color(TEXT_PRIMARY),
+                                .color(pal.text_primary),
                         );
                         ui.add_space(8.0_f32);
-                        ui.label(RichText::new("✕").size(11.0_f32).color(TEXT_MUTED));
+                        ui.label(RichText::new("✕").size(11.0_f32).color(pal.text_muted));
                     });
                     ui.add_space(6.0_f32);
                     let bar_w = ui.available_width().max(140.0_f32);
@@ -149,7 +300,7 @@ pub fn render_floating_toast(ctx: &egui::Context, toast_slot: &mut Option<ToastN
                     ui.painter().rect_filled(
                         bar_rect,
                         CornerRadius::same(2),
-                        Color32::from_rgb(200, 220, 246),
+                        pal.bg_inset,
                     );
                     let fill_rect = Rect::from_min_max(
                         bar_rect.min,
@@ -163,7 +314,7 @@ pub fn render_floating_toast(ctx: &egui::Context, toast_slot: &mut Option<ToastN
             if resp
                 .interact(Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("클릭하여 알림 닫기")
+                .on_hover_text("Click to dismiss notification")
                 .clicked()
             {
                 dismiss = true;
@@ -175,50 +326,92 @@ pub fn render_floating_toast(ctx: &egui::Context, toast_slot: &mut Option<ToastN
     }
 }
 
-pub fn apply_institutional_theme(ctx: &egui::Context) {
-    let mut visuals = Visuals::light();
-    visuals.dark_mode = false;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.panel_fill = BG_CANVAS;
-    visuals.window_fill = BG_CARD;
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.window_shadow = ambient_gold_shadow();
-    visuals.popup_shadow = ambient_gold_shadow();
+pub fn apply_default_theme(ctx: &egui::Context) {
+    apply_terminal_theme(ctx, TerminalTheme::IceAzureLight);
+}
 
-    visuals.extreme_bg_color = Color32::from_rgb(246, 251, 255);
-    visuals.faint_bg_color = Color32::from_rgb(228, 240, 253);
-    visuals.code_bg_color = BG_INSET;
+pub fn apply_terminal_theme(ctx: &egui::Context, theme: TerminalTheme) {
+    let dark = theme.is_dark();
+    let pal = palette_for(dark);
+    let mut visuals = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    visuals.dark_mode = dark;
+    visuals.override_text_color = Some(pal.text_primary);
+    visuals.panel_fill = pal.bg_canvas;
+    visuals.window_fill = pal.bg_card;
+    visuals.window_stroke = Stroke::new(1.0_f32, pal.border_subtle);
+    visuals.window_shadow = ambient_shadow(dark);
+    visuals.popup_shadow = ambient_shadow(dark);
 
-    visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.weak_bg_fill = BG_PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.extreme_bg_color = if dark {
+        Color32::from_rgb(8, 15, 29)
+    } else {
+        Color32::from_rgb(246, 251, 255)
+    };
+    visuals.faint_bg_color = if dark {
+        Color32::from_rgb(14, 25, 47)
+    } else {
+        Color32::from_rgb(228, 240, 253)
+    };
+    visuals.code_bg_color = pal.bg_inset;
+
+    visuals.widgets.noninteractive.bg_fill = pal.bg_card;
+    visuals.widgets.noninteractive.weak_bg_fill = pal.bg_panel;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border_subtle);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(9);
 
-    visuals.widgets.inactive.bg_fill = BG_ELEVATED;
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(214, 231, 250);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = pal.bg_elevated;
+    visuals.widgets.inactive.weak_bg_fill = if dark {
+        Color32::from_rgb(21, 37, 67)
+    } else {
+        Color32::from_rgb(214, 231, 250)
+    };
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border_subtle);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(178, 208, 246);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(192, 218, 248);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.2_f32, ACCENT_GOLD);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, TEXT_GOLD_STRONG);
+    visuals.widgets.hovered.bg_fill = if dark {
+        Color32::from_rgb(33, 59, 104)
+    } else {
+        Color32::from_rgb(178, 208, 246)
+    };
+    visuals.widgets.hovered.weak_bg_fill = if dark {
+        Color32::from_rgb(28, 50, 88)
+    } else {
+        Color32::from_rgb(192, 218, 248)
+    };
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.2_f32, pal.accent_gold);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, pal.text_gold_strong);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.active.bg_fill = Color32::from_rgb(154, 192, 242);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(168, 202, 245);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.4_f32, ACCENT_GOLD);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, TEXT_GOLD_STRONG);
+    visuals.widgets.active.bg_fill = if dark {
+        Color32::from_rgb(42, 74, 130)
+    } else {
+        Color32::from_rgb(154, 192, 242)
+    };
+    visuals.widgets.active.weak_bg_fill = if dark {
+        Color32::from_rgb(36, 64, 112)
+    } else {
+        Color32::from_rgb(168, 202, 245)
+    };
+    visuals.widgets.active.bg_stroke = Stroke::new(1.4_f32, pal.accent_gold);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, pal.text_gold_strong);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.open.bg_fill = Color32::from_rgb(178, 208, 246);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.2_f32, ACCENT_GOLD);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.4_f32, TEXT_PRIMARY);
+    visuals.widgets.open.bg_fill = visuals.widgets.hovered.bg_fill;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.2_f32, pal.accent_gold);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.4_f32, pal.text_primary);
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(36, 108, 236, 56);
-    visuals.selection.stroke = Stroke::new(1.2_f32, ACCENT_GOLD);
+    visuals.selection.bg_fill = if dark {
+        Color32::from_rgba_unmultiplied(64, 138, 255, 76)
+    } else {
+        Color32::from_rgba_unmultiplied(36, 108, 236, 56)
+    };
+    visuals.selection.stroke = Stroke::new(1.2_f32, pal.accent_gold);
 
     let mut style = Style {
         visuals,
@@ -228,21 +421,31 @@ pub fn apply_institutional_theme(ctx: &egui::Context) {
     style.spacing.button_padding = Vec2::new(12.0_f32, 6.0_f32);
     style.spacing.window_margin = Margin::same(14);
     let style_arc = std::sync::Arc::new(style);
-    ctx.set_theme(egui::Theme::Light);
+    let egui_theme = if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    ctx.set_theme(egui_theme);
     ctx.set_style_of(egui::Theme::Light, std::sync::Arc::clone(&style_arc));
     ctx.set_style_of(egui::Theme::Dark, style_arc);
-    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Light));
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark {
+        egui::SystemTheme::Dark
+    } else {
+        egui::SystemTheme::Light
+    }));
 }
 
 pub fn paint_brand_crest(ui: &mut Ui, status_color: Color32) {
+    let pal = palette(ui);
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0_f32), Sense::hover());
     let p = ui.painter();
 
-    p.rect_filled(rect, CornerRadius::same(10), BG_CARD);
+    p.rect_filled(rect, CornerRadius::same(10), pal.bg_card);
     p.rect_stroke(
         rect,
         CornerRadius::same(10),
-        Stroke::new(1.4_f32, BORDER_STRONG),
+        Stroke::new(1.4_f32, pal.border_strong),
         egui::StrokeKind::Inside,
     );
 
@@ -250,7 +453,7 @@ pub fn paint_brand_crest(ui: &mut Ui, status_color: Color32) {
     p.rect_filled(
         inner,
         CornerRadius::same(7),
-        Color32::from_rgba_unmultiplied(56, 128, 246, 38),
+        Color32::from_rgba_unmultiplied(56, 128, 246, if pal.dark { 52 } else { 38 }),
     );
 
     let c = rect.center();
@@ -263,44 +466,70 @@ pub fn paint_brand_crest(ui: &mut Ui, status_color: Color32) {
     ];
     p.add(egui::Shape::convex_polygon(
         diamond,
-        ACCENT_GOLD_METALLIC,
-        Stroke::new(1.2_f32, ACCENT_GOLD),
+        pal.accent_gold_metallic,
+        Stroke::new(1.2_f32, pal.accent_gold),
     ));
-    p.circle_filled(c, 2.2_f32, BG_CARD);
+    p.circle_filled(c, 2.2_f32, pal.bg_card);
 
     let dot_pos = Pos2::new(rect.right() - 4.2_f32, rect.bottom() - 4.2_f32);
-    p.circle_filled(dot_pos, 4.4_f32, BG_CARD);
+    p.circle_filled(dot_pos, 4.4_f32, pal.bg_card);
     p.circle_filled(dot_pos, 2.9_f32, status_color);
 }
 
 pub fn card_frame() -> Frame {
+    card_frame_for(false)
+}
+
+pub fn card_frame_in(ui: &Ui) -> Frame {
+    card_frame_for(ui.visuals().dark_mode)
+}
+
+pub fn card_frame_for(dark: bool) -> Frame {
+    let pal = palette_for(dark);
     Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .fill(pal.bg_card)
+        .stroke(Stroke::new(1.0_f32, pal.border_subtle))
         .shadow(Shadow {
             offset: [0, 2],
             blur: 10,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(14, 50, 112, 16),
+            color: if dark {
+                Color32::from_rgba_unmultiplied(0, 4, 14, 90)
+            } else {
+                Color32::from_rgba_unmultiplied(14, 50, 112, 16)
+            },
         })
         .corner_radius(CornerRadius::same(11))
         .inner_margin(Margin::symmetric(16, 13))
 }
 
 pub fn alert_drawer_frame(rule_enabled: bool) -> Frame {
+    alert_drawer_frame_for(false, rule_enabled)
+}
+
+pub fn alert_drawer_frame_in(ui: &Ui, rule_enabled: bool) -> Frame {
+    alert_drawer_frame_for(ui.visuals().dark_mode, rule_enabled)
+}
+
+pub fn alert_drawer_frame_for(dark: bool, rule_enabled: bool) -> Frame {
+    let pal = palette_for(dark);
     let border = if rule_enabled {
-        Stroke::new(1.5_f32, ACCENT_GOLD)
+        Stroke::new(1.5_f32, pal.accent_gold)
     } else {
-        Stroke::new(1.1_f32, BORDER_STRONG)
+        Stroke::new(1.1_f32, pal.border_strong)
     };
     Frame::NONE
-        .fill(BG_GOLD_VELVET)
+        .fill(pal.bg_gold_velvet)
         .stroke(border)
         .shadow(Shadow {
             offset: [0, 3],
             blur: 12,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(16, 58, 128, 22),
+            color: if dark {
+                Color32::from_rgba_unmultiplied(0, 4, 14, 105)
+            } else {
+                Color32::from_rgba_unmultiplied(16, 58, 128, 22)
+            },
         })
         .corner_radius(CornerRadius::same(11))
         .inner_margin(Margin::symmetric(16, 12))
@@ -372,8 +601,7 @@ pub fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
 }
 
 /// Columns like [`Ui::columns`] but with a plain (non-justified) top-down layout. egui's
-/// columns are `top_down_justified`, which makes wrapped labels *justified*: Korean lines with
-/// few spaces were stretched letter by letter ("이 상 치 제 외").
+/// columns are `top_down_justified`, which stretches wrapped lines that have few spaces.
 pub fn plain_columns<R>(ui: &mut Ui, num_columns: usize, add_contents: impl FnOnce(&mut [Ui]) -> R) -> R {
     let spacing = ui.spacing().item_spacing.x;
     let total_spacing = spacing * (num_columns as f32 - 1.0_f32);
@@ -431,10 +659,11 @@ pub fn segmented_control<T: Copy + PartialEq>(
             return compact_choice(ui, current, options);
         }
     }
+    let pal = palette(ui);
     let mut changed = false;
     Frame::NONE
-        .fill(BG_SEGMENT_TRACK)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .fill(pal.bg_segment_track)
+        .stroke(Stroke::new(1.0_f32, pal.border_subtle))
         .corner_radius(CornerRadius::same(9))
         .inner_margin(Margin::symmetric(3, 3))
         .show(ui, |ui| {
@@ -443,19 +672,23 @@ pub fn segmented_control<T: Copy + PartialEq>(
                 for &(val, label) in options {
                     let is_active = *current == val;
                     let fill = if is_active {
-                        BG_CARD
+                        if pal.dark {
+                            pal.bg_elevated
+                        } else {
+                            pal.bg_card
+                        }
                     } else {
                         Color32::TRANSPARENT
                     };
                     let stroke = if is_active {
-                        Stroke::new(1.1_f32, ACCENT_GOLD)
+                        Stroke::new(1.1_f32, pal.accent_gold)
                     } else {
                         Stroke::NONE
                     };
                     let text_col = if is_active {
-                        TEXT_GOLD_STRONG
+                        pal.text_gold_strong
                     } else {
-                        TEXT_SECONDARY
+                        pal.text_secondary
                     };
 
                     let btn = egui::Button::new(
@@ -485,6 +718,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
 
 /// Drop-down fallback for [`segmented_control`] in narrow space.
 fn compact_choice<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, options: &[(T, &str)]) -> bool {
+    let pal = palette(ui);
     let mut changed = false;
     let selected_label = options
         .iter()
@@ -498,7 +732,7 @@ fn compact_choice<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, options: &[
             RichText::new(selected_label)
                 .size(11.5_f32)
                 .strong()
-                .color(TEXT_GOLD_STRONG),
+                .color(pal.text_gold_strong),
         )
         .width(width)
         .show_ui(ui, |ui| {
@@ -606,6 +840,7 @@ pub fn fitted_font_size(base_size: f32, min_size: f32, natural_width: f32, avail
 
 /// Clean architectural card title with a vertical 3px gold/semantic marker.
 pub fn section_heading(ui: &mut Ui, title: &str, accent: Color32) {
+    let pal = palette(ui);
     let (mark_rect, _) = ui.allocate_exact_size(Vec2::new(3.5_f32, 15.0_f32), Sense::hover());
     ui.painter()
         .rect_filled(mark_rect, CornerRadius::same(2), accent);
@@ -613,23 +848,30 @@ pub fn section_heading(ui: &mut Ui, title: &str, accent: Color32) {
         RichText::new(title)
             .strong()
             .size(13.8_f32)
-            .color(TEXT_PRIMARY),
+            .color(pal.text_primary),
     );
 }
 
 pub fn gold_action_button(ui: &mut Ui, label: &str, active: bool) -> bool {
-    let fill = if active {
+    let pal = palette(ui);
+    let fill = if pal.dark {
+        if active {
+            Color32::from_rgb(38, 76, 138)
+        } else {
+            Color32::from_rgb(24, 48, 88)
+        }
+    } else if active {
         Color32::from_rgb(174, 206, 248)
     } else {
         Color32::from_rgb(212, 231, 253)
     };
-    let stroke = Stroke::new(if active { 1.5_f32 } else { 1.2_f32 }, ACCENT_GOLD);
+    let stroke = Stroke::new(if active { 1.5_f32 } else { 1.2_f32 }, pal.accent_gold);
     ui.add(
         egui::Button::new(
             RichText::new(label)
                 .size(11.5_f32)
                 .strong()
-                .color(TEXT_GOLD_STRONG),
+                .color(pal.text_gold_strong),
         )
         .fill(fill)
         .stroke(stroke)
@@ -646,17 +888,23 @@ pub fn channel_toggle_chip(
     configured: bool,
     brand_color: Color32,
 ) -> bool {
+    let pal = palette(ui);
     let extra = if *selected && !configured { 62.0_f32 } else { 0.0_f32 };
     ensure_room_in_row(ui, text_width(ui, label, 11.5_f32) + 44.0_f32 + extra);
     let fill = if *selected {
-        Color32::from_rgba_unmultiplied(brand_color.r(), brand_color.g(), brand_color.b(), 26)
+        Color32::from_rgba_unmultiplied(
+            brand_color.r(),
+            brand_color.g(),
+            brand_color.b(),
+            if pal.dark { 46 } else { 26 },
+        )
     } else {
-        BG_CARD
+        pal.bg_card
     };
     let stroke = if *selected {
         Stroke::new(1.3_f32, brand_color)
     } else {
-        Stroke::new(1.0_f32, BORDER_SUBTLE)
+        Stroke::new(1.0_f32, pal.border_subtle)
     };
 
     let resp = Frame::NONE
@@ -667,21 +915,21 @@ pub fn channel_toggle_chip(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let dot_col = if !*selected {
-                    TEXT_MUTED
+                    pal.text_muted
                 } else if configured {
                     brand_color
                 } else {
-                    ACCENT_AMBER
+                    pal.accent_amber
                 };
                 live_dot(ui, dot_col);
                 ui.label(
                     RichText::new(label)
                         .size(11.5_f32)
                         .strong()
-                        .color(if *selected { brand_color } else { TEXT_SECONDARY }),
+                        .color(if *selected { brand_color } else { pal.text_secondary }),
                 );
                 if *selected && !configured {
-                    ui.label(RichText::new("(설정 필요)").size(10.0_f32).color(ACCENT_AMBER));
+                    ui.label(RichText::new("(Setup)").size(10.0_f32).color(pal.accent_amber));
                 }
             });
         })
@@ -691,9 +939,9 @@ pub fn channel_toggle_chip(
         .interact(Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(if configured {
-            "클릭하여 수신 채널 활성/비활성 전환 (연동 완료)"
+            "Click to toggle delivery channel on/off (configured)"
         } else {
-            "클릭하여 선택 전환 — 발송을 위해 '03 알림 · MCP 센터'에서 토큰/웹훅을 입력해 주세요."
+            "Click to toggle selection — configure token/webhook in '03 Alerts · MCP Hub' to enable delivery."
         });
 
     if click_resp.clicked() {
@@ -712,17 +960,32 @@ pub fn insight_banner(
     subtext: &str,
     add_right_actions: impl FnOnce(&mut Ui),
 ) {
-    let tint = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 13);
-    let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 95);
+    let pal = palette(ui);
+    let tint = Color32::from_rgba_unmultiplied(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if pal.dark { 24 } else { 13 },
+    );
+    let border = Color32::from_rgba_unmultiplied(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if pal.dark { 135 } else { 95 },
+    );
 
     let resp = Frame::NONE
-        .fill(BG_CARD)
+        .fill(pal.bg_card)
         .stroke(Stroke::new(1.1_f32, border))
         .shadow(Shadow {
             offset: [0, 2],
             blur: 10,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied(14, 50, 112, 17),
+            color: if pal.dark {
+                Color32::from_rgba_unmultiplied(0, 4, 14, 90)
+            } else {
+                Color32::from_rgba_unmultiplied(14, 50, 112, 17)
+            },
         })
         .corner_radius(CornerRadius::same(11))
         .inner_margin(Margin {
@@ -744,10 +1007,10 @@ pub fn insight_banner(
                             RichText::new(headline)
                                 .strong()
                                 .size(14.0_f32)
-                                .color(TEXT_PRIMARY),
+                                .color(pal.text_primary),
                         );
                         if !subtext.is_empty() {
-                            ui.label(RichText::new(subtext).size(11.5_f32).color(TEXT_SECONDARY));
+                            ui.label(RichText::new(subtext).size(11.5_f32).color(pal.text_secondary));
                         }
                     });
                 },
@@ -774,15 +1037,22 @@ pub fn nav_item(
     badge_text: Option<&str>,
     badge_color: Color32,
 ) -> bool {
+    let pal = palette(ui);
     let fill = if active {
-        BG_CARD
+        if pal.dark {
+            pal.bg_elevated
+        } else {
+            pal.bg_card
+        }
+    } else if pal.dark {
+        Color32::from_rgba_unmultiplied(17, 30, 55, 165)
     } else {
         Color32::from_rgba_unmultiplied(234, 244, 255, 155)
     };
     let stroke = if active {
-        Stroke::new(1.4_f32, ACCENT_GOLD)
+        Stroke::new(1.4_f32, pal.accent_gold)
     } else {
-        Stroke::new(1.0_f32, BORDER_SUBTLE)
+        Stroke::new(1.0_f32, pal.border_subtle)
     };
 
     let resp = Frame::NONE
@@ -793,7 +1063,11 @@ pub fn nav_item(
                 offset: [0, 2],
                 blur: 8,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(16, 58, 128, 22),
+                color: if pal.dark {
+                    Color32::from_rgba_unmultiplied(0, 4, 14, 100)
+                } else {
+                    Color32::from_rgba_unmultiplied(16, 58, 128, 22)
+                },
             }
         } else {
             Shadow::NONE
@@ -813,16 +1087,16 @@ pub fn nav_item(
                         .monospace()
                         .strong()
                         .size(11.5_f32)
-                        .color(if active { ACCENT_GOLD } else { TEXT_MUTED }),
+                        .color(if active { pal.accent_gold } else { pal.text_muted }),
                 );
                 ui.label(
                     RichText::new(title)
                         .strong()
                         .size(13.0_f32)
                         .color(if active {
-                            TEXT_GOLD_STRONG
+                            pal.text_gold_strong
                         } else {
-                            TEXT_PRIMARY
+                            pal.text_primary
                         }),
                 );
                 if let Some(bt) = badge_text {
@@ -834,7 +1108,7 @@ pub fn nav_item(
             ui.label(
                 RichText::new(subtitle)
                     .size(10.5_f32)
-                    .color(if active { TEXT_SECONDARY } else { TEXT_MUTED }),
+                    .color(if active { pal.text_secondary } else { pal.text_muted }),
             );
         })
         .response;
@@ -845,7 +1119,7 @@ pub fn nav_item(
             egui::pos2(resp.rect.left() + 5.0_f32, resp.rect.bottom() - 6.0_f32),
         );
         ui.painter()
-            .rect_filled(spine, CornerRadius::same(2), ACCENT_GOLD);
+            .rect_filled(spine, CornerRadius::same(2), pal.accent_gold);
     }
 
     let click_resp = resp
@@ -855,7 +1129,7 @@ pub fn nav_item(
         ui.painter().rect_stroke(
             click_resp.rect,
             CornerRadius::same(10),
-            Stroke::new(1.2_f32, ACCENT_GOLD),
+            Stroke::new(1.2_f32, pal.accent_gold),
             egui::StrokeKind::Inside,
         );
     }
@@ -902,7 +1176,8 @@ pub fn kpi_card(
     footer: &str,
     accent: Color32,
 ) {
-    card_frame().show(ui, |ui| {
+    let pal = palette(ui);
+    card_frame_in(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.set_min_height(KPI_CARD_MIN_HEIGHT);
         accent_bar(ui, accent);
@@ -911,7 +1186,7 @@ pub fn kpi_card(
             RichText::new(title)
                 .size(11.5_f32)
                 .strong()
-                .color(TEXT_SECONDARY),
+                .color(pal.text_secondary),
         );
         ui.add_space(2.0_f32);
         fitted_label(ui, value, 20.0_f32, 12.0_f32, true, true, accent);
@@ -923,25 +1198,36 @@ pub fn kpi_card(
                 egui::pos2(rule_rect.left(), rule_rect.center().y),
                 egui::pos2(rule_rect.right(), rule_rect.center().y),
             ],
-            Stroke::new(1.0_f32, BORDER_HAIRLINE),
+            Stroke::new(1.0_f32, pal.border_hairline),
         );
 
         if !subtitle.is_empty() {
-            ui.label(RichText::new(subtitle).size(11.5_f32).color(TEXT_PRIMARY));
+            ui.label(RichText::new(subtitle).size(11.5_f32).color(pal.text_primary));
         }
         if !footer.is_empty() {
-            ui.label(RichText::new(footer).size(10.5_f32).color(TEXT_MUTED));
+            ui.label(RichText::new(footer).size(10.5_f32).color(pal.text_muted));
         }
     });
 }
 
 pub fn status_pill(ui: &mut Ui, text: &str, accent: Color32) {
+    let dark = ui.visuals().dark_mode;
     let width = text_width(ui, text, 11.0_f32) + 18.0_f32;
     ensure_room_in_row(ui, width);
     // A pill wider than a whole row is elided (full text on hover) instead of overflowing.
     let max_text_w = (ui.max_rect().width() - 18.0_f32).max(24.0_f32);
-    let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 22);
-    let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 115);
+    let fill = Color32::from_rgba_unmultiplied(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 38 } else { 22 },
+    );
+    let border = Color32::from_rgba_unmultiplied(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 155 } else { 115 },
+    );
     Frame::NONE
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, border))
@@ -954,6 +1240,50 @@ pub fn status_pill(ui: &mut Ui, text: &str, accent: Color32) {
                     .wrap_mode(egui::TextWrapMode::Truncate),
             );
         });
+}
+
+/// Semantic color for a `SignalRegime`: separates bullish (+) vs bearish (-) vs volume-only
+/// while letting calm/warmup states recede into a muted slate tone.
+pub fn regime_color_pal(pal: ThemePalette, regime: SignalRegime) -> Color32 {
+    match regime {
+        SignalRegime::BreakoutSurge | SignalRegime::PriceJumpUp => pal.accent_emerald,
+        SignalRegime::CapitulationDump | SignalRegime::PriceDropDown => pal.accent_crimson,
+        SignalRegime::VolumeBurst | SignalRegime::VolumeDryUp => pal.accent_amber,
+        SignalRegime::WatchUp => pal.accent_cyan,
+        SignalRegime::WatchDown => pal.accent_rose,
+        SignalRegime::WatchVolume => pal.accent_amber,
+        SignalRegime::Calm | SignalRegime::Warmup => pal.accent_slate,
+    }
+}
+
+pub fn regime_color(ui: &Ui, regime: SignalRegime) -> Color32 {
+    regime_color_pal(palette(ui), regime)
+}
+
+/// Directional signed Z-score color: positive moves are Emerald/Cyan, negative moves are
+/// Crimson/Rose, and quiet moves inside normal range stay calm Slate.
+pub fn signed_z_color(ui: &Ui, z: f64, threshold: f64, is_volume_only: bool) -> Color32 {
+    let pal = palette(ui);
+    let abs = z.abs();
+    if abs >= threshold {
+        if is_volume_only {
+            pal.accent_amber
+        } else if z >= 0.0 {
+            pal.accent_emerald
+        } else {
+            pal.accent_crimson
+        }
+    } else if abs >= threshold * 0.72 {
+        if is_volume_only {
+            pal.accent_amber
+        } else if z >= 0.0 {
+            pal.accent_cyan
+        } else {
+            pal.accent_rose
+        }
+    } else {
+        pal.accent_slate
+    }
 }
 
 pub fn live_dot(ui: &mut Ui, color: Color32) {
@@ -969,7 +1299,8 @@ pub fn live_dot(ui: &mut Ui, color: Color32) {
 }
 
 pub fn loading_card(ui: &mut Ui, title: &str, subtitle: &str) {
-    card_frame().show(ui, |ui| {
+    let pal = palette(ui);
+    card_frame_in(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.vertical_centered(|ui| {
             ui.add_space(36.0_f32);
@@ -979,24 +1310,124 @@ pub fn loading_card(ui: &mut Ui, title: &str, subtitle: &str) {
                 RichText::new(title)
                     .strong()
                     .size(14.5_f32)
-                    .color(TEXT_PRIMARY),
+                    .color(pal.text_primary),
             );
-            ui.label(RichText::new(subtitle).size(12.0_f32).color(TEXT_SECONDARY));
+            ui.label(RichText::new(subtitle).size(12.0_f32).color(pal.text_secondary));
             ui.add_space(36.0_f32);
         });
     });
 }
 
+/// Dual-channel meter in a compact `82x15` pill:
+/// - Upper lane: signed Price Return Z (right = Emerald up, left = Crimson down)
+/// - Lower lane: Volume Z surge intensity bar (Amber/Gold)
+pub fn dual_signal_meter(
+    ui: &mut Ui,
+    price_z: f64,
+    vol_z: f64,
+    threshold: f64,
+    hover_detail: &str,
+) {
+    let pal = palette(ui);
+    let desired = Vec2::new(82.0_f32, 15.5_f32);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
+    let painter = ui.painter();
+
+    painter.rect_filled(rect, CornerRadius::same(5), pal.bg_inset);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, pal.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+
+    let center_x = rect.center().x;
+    let max_scale = (threshold * 1.6).max(4.0);
+    let half_w = rect.width() * 0.5_f32 - 2.5_f32;
+
+    // Upper lane: directional price return Z
+    let p_norm = (price_z / max_scale).clamp(-1.0, 1.0) as f32;
+    let p_col = signed_z_color(ui, price_z, threshold, false);
+    let top_y0 = rect.top() + 2.0_f32;
+    let top_y1 = rect.top() + 9.6_f32;
+    let p_rect = if p_norm >= 0.0 {
+        Rect::from_min_max(
+            egui::pos2(center_x, top_y0),
+            egui::pos2(center_x + (p_norm * half_w).max(1.2_f32), top_y1),
+        )
+    } else {
+        Rect::from_min_max(
+            egui::pos2(center_x + (p_norm * half_w).min(-1.2_f32), top_y0),
+            egui::pos2(center_x, top_y1),
+        )
+    };
+    painter.rect_filled(p_rect, CornerRadius::same(2), p_col);
+
+    // Lower lane: volume burst intensity (centered symmetric or directional)
+    let v_norm = (vol_z.abs() / max_scale).clamp(0.0, 1.0) as f32;
+    let v_col = if vol_z.abs() >= threshold {
+        pal.accent_amber
+    } else if vol_z.abs() >= threshold * 0.72 {
+        pal.accent_gold_metallic
+    } else {
+        Color32::from_rgba_unmultiplied(
+            pal.accent_slate.r(),
+            pal.accent_slate.g(),
+            pal.accent_slate.b(),
+            135,
+        )
+    };
+    let bot_y0 = rect.bottom() - 4.4_f32;
+    let bot_y1 = rect.bottom() - 1.6_f32;
+    let v_w = (v_norm * (rect.width() - 5.0_f32)).max(2.0_f32);
+    let v_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + 2.5_f32, bot_y0),
+        egui::pos2(rect.left() + 2.5_f32 + v_w, bot_y1),
+    );
+    painter.rect_filled(v_rect, CornerRadius::same(1), v_col);
+
+    // Threshold markers on price lane
+    let t_frac = (threshold / max_scale).clamp(0.0, 1.0) as f32;
+    let t_dx = t_frac * half_w;
+    for sign in [-1.0_f32, 1.0_f32] {
+        let tx = center_x + sign * t_dx;
+        painter.line_segment(
+            [egui::pos2(tx, top_y0), egui::pos2(tx, top_y1)],
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(
+                    pal.accent_amber.r(),
+                    pal.accent_amber.g(),
+                    pal.accent_amber.b(),
+                    165,
+                ),
+            ),
+        );
+    }
+    painter.line_segment(
+        [
+            egui::pos2(center_x, rect.top() + 1.0_f32),
+            egui::pos2(center_x, top_y1 + 0.5_f32),
+        ],
+        Stroke::new(1.0_f32, pal.border_strong),
+    );
+
+    if !hover_detail.is_empty() {
+        resp.on_hover_text(hover_detail);
+    }
+}
+
 pub fn zscore_meter(ui: &mut Ui, z: f64, threshold: f64, hover_detail: &str) {
+    let pal = palette(ui);
     let desired = Vec2::new(82.0_f32, 13.5_f32);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter();
 
-    painter.rect_filled(rect, CornerRadius::same(5), BG_INSET);
+    painter.rect_filled(rect, CornerRadius::same(5), pal.bg_inset);
     painter.rect_stroke(
         rect,
         CornerRadius::same(5),
-        Stroke::new(1.0_f32, BORDER_SUBTLE),
+        Stroke::new(1.0_f32, pal.border_subtle),
         egui::StrokeKind::Inside,
     );
 
@@ -1005,13 +1436,7 @@ pub fn zscore_meter(ui: &mut Ui, z: f64, threshold: f64, hover_detail: &str) {
     let norm = (z / max_scale).clamp(-1.0, 1.0) as f32;
     let half_w = rect.width() * 0.5_f32;
 
-    let fill_color = if z.abs() >= threshold {
-        ACCENT_CRIMSON
-    } else if z.abs() >= threshold * 0.72 {
-        ACCENT_AMBER
-    } else {
-        ACCENT_EMERALD
-    };
+    let fill_color = signed_z_color(ui, z, threshold, false);
 
     let bar_rect = if norm >= 0.0 {
         Rect::from_min_max(
@@ -1035,7 +1460,15 @@ pub fn zscore_meter(ui: &mut Ui, z: f64, threshold: f64, hover_detail: &str) {
                 egui::pos2(tx, rect.top() + 1.5_f32),
                 egui::pos2(tx, rect.bottom() - 1.5_f32),
             ],
-            Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(192, 32, 54, 155)),
+            Stroke::new(
+                1.1_f32,
+                Color32::from_rgba_unmultiplied(
+                    pal.accent_amber.r(),
+                    pal.accent_amber.g(),
+                    pal.accent_amber.b(),
+                    165,
+                ),
+            ),
         );
     }
 
@@ -1044,12 +1477,209 @@ pub fn zscore_meter(ui: &mut Ui, z: f64, threshold: f64, hover_detail: &str) {
             egui::pos2(center_x, rect.top() + 0.5_f32),
             egui::pos2(center_x, rect.bottom() - 0.5_f32),
         ],
-        Stroke::new(1.1_f32, BORDER_STRONG),
+        Stroke::new(1.1_f32, pal.border_strong),
     );
 
     if !hover_detail.is_empty() {
         resp.on_hover_text(hover_detail);
     }
+}
+
+/// Inline lightweight sparkline with endpoint pulse and optional anomaly-tick dots.
+pub fn mini_sparkline(
+    ui: &mut Ui,
+    values: &[f64],
+    anomaly_flags: Option<&[bool]>,
+    size: Vec2,
+    hover_text: &str,
+) {
+    let pal = palette(ui);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+
+    if values.len() < 2 {
+        let mid_y = rect.center().y;
+        p.line_segment(
+            [
+                egui::pos2(rect.left() + 2.0, mid_y),
+                egui::pos2(rect.right() - 2.0, mid_y),
+            ],
+            Stroke::new(1.0_f32, pal.border_hairline),
+        );
+        if let Some(&only) = values.first() {
+            if only.is_finite() {
+                p.circle_filled(rect.center(), 2.2, pal.accent_slate);
+            }
+        }
+        if !hover_text.is_empty() {
+            resp.on_hover_text(hover_text);
+        }
+        return;
+    }
+
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for &v in values {
+        if v.is_finite() {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        return;
+    }
+
+    let first = values[0];
+    let last = *values.last().unwrap_or(&first);
+    let rel_move = if first.abs() > 1e-12 {
+        (last - first) / first.abs()
+    } else {
+        0.0
+    };
+    let line_col = if rel_move > 0.0004 {
+        pal.accent_emerald
+    } else if rel_move < -0.0004 {
+        pal.accent_crimson
+    } else {
+        pal.accent_slate
+    };
+
+    let pad_x = 3.0_f32;
+    let pad_y = 3.0_f32;
+    let inner_w = (rect.width() - pad_x * 2.0).max(4.0);
+    let inner_h = (rect.height() - pad_y * 2.0).max(4.0);
+    let span = (hi - lo).max(first.abs() * 1e-5).max(1e-12);
+    let n = values.len();
+
+    let mut pts = Vec::with_capacity(n);
+    for (i, &v) in values.iter().enumerate() {
+        let tx = i as f32 / (n - 1) as f32;
+        let ty = ((v - lo) / span).clamp(0.0, 1.0) as f32;
+        let x = rect.left() + pad_x + tx * inner_w;
+        let y = rect.bottom() - pad_y - ty * inner_h;
+        pts.push(egui::pos2(x, y));
+    }
+
+    // Subtle baseline at starting price
+    let base_ty = ((first - lo) / span).clamp(0.0, 1.0) as f32;
+    let base_y = rect.bottom() - pad_y - base_ty * inner_h;
+    p.line_segment(
+        [
+            egui::pos2(rect.left() + pad_x, base_y),
+            egui::pos2(rect.right() - pad_x, base_y),
+        ],
+        Stroke::new(0.8_f32, pal.border_hairline),
+    );
+
+    p.add(egui::Shape::line(pts.clone(), Stroke::new(1.55_f32, line_col)));
+
+    if let Some(flags) = anomaly_flags {
+        for (i, &flagged) in flags.iter().enumerate().take(pts.len()) {
+            if flagged {
+                p.circle_filled(pts[i], 2.1, pal.accent_amber);
+            }
+        }
+    }
+
+    if let Some(&end_pt) = pts.last() {
+        p.circle_filled(
+            end_pt,
+            3.6,
+            Color32::from_rgba_unmultiplied(line_col.r(), line_col.g(), line_col.b(), 56),
+        );
+        p.circle_filled(end_pt, 2.0, line_col);
+    }
+
+    if !hover_text.is_empty() {
+        resp.on_hover_text(hover_text);
+    }
+}
+
+/// Compact market-breadth bar (Advancing | Flat | Declining) for instant sentiment intuition.
+pub fn breadth_bar(
+    ui: &mut Ui,
+    advancing: usize,
+    flat: usize,
+    declining: usize,
+    width: f32,
+    hover_text: &str,
+) {
+    ensure_room_in_row(ui, width + 6.0);
+    let pal = palette(ui);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 9.5_f32), Sense::hover());
+    let total = (advancing + flat + declining).max(1) as f32;
+    let w_up = rect.width() * (advancing as f32 / total);
+    let w_flat = rect.width() * (flat as f32 / total);
+    let p = ui.painter();
+
+    p.rect_filled(rect, CornerRadius::same(4), pal.bg_inset);
+    if w_up > 0.5 {
+        p.rect_filled(
+            Rect::from_min_max(rect.min, egui::pos2(rect.left() + w_up, rect.bottom())),
+            CornerRadius::same(3),
+            pal.accent_emerald,
+        );
+    }
+    if w_flat > 0.5 {
+        p.rect_filled(
+            Rect::from_min_max(
+                egui::pos2(rect.left() + w_up, rect.top()),
+                egui::pos2(rect.left() + w_up + w_flat, rect.bottom()),
+            ),
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(
+                pal.accent_slate.r(),
+                pal.accent_slate.g(),
+                pal.accent_slate.b(),
+                130,
+            ),
+        );
+    }
+    if declining > 0 {
+        p.rect_filled(
+            Rect::from_min_max(
+                egui::pos2(rect.left() + w_up + w_flat, rect.top()),
+                rect.max,
+            ),
+            CornerRadius::same(3),
+            pal.accent_crimson,
+        );
+    }
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(0.9_f32, pal.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+    if !hover_text.is_empty() {
+        resp.on_hover_text(hover_text);
+    }
+}
+
+/// Directional delta badge (e.g. `+12.4 bps ▲` or `-85 ▼`) where `higher_is_worse` controls
+/// whether increases are colored cautionary (Crimson/Amber) or positive (Emerald).
+pub fn delta_pill(
+    ui: &mut Ui,
+    delta: f64,
+    unit: &str,
+    decimals: usize,
+    higher_is_worse: bool,
+    epsilon: f64,
+) {
+    let pal = palette(ui);
+    if !delta.is_finite() || delta.abs() < epsilon {
+        status_pill(ui, &format!("Δ Flat{unit}"), pal.accent_slate);
+        return;
+    }
+    let arrow = if delta > 0.0 { "▲" } else { "▼" };
+    let worse = (delta > 0.0) == higher_is_worse;
+    let col = if worse {
+        pal.accent_crimson
+    } else {
+        pal.accent_emerald
+    };
+    let txt = format!("Δ {delta:+.prec$}{unit} {arrow}", prec = decimals);
+    status_pill(ui, &txt, col);
 }
 
 /// Piecewise regulatory zone mapping for HHI `[0..10,000]` onto `[0.0..1.0]`:
@@ -1072,6 +1702,7 @@ pub fn hhi_gauge_fraction(hhi_10000: f64) -> f32 {
 }
 
 pub fn hhi_gauge(ui: &mut Ui, hhi_10000: f64) {
+    let pal = palette(ui);
     let width = ui.available_width().max(120.0_f32);
     let (full_rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0_f32), Sense::hover());
     let bar_rect = Rect::from_min_max(
@@ -1086,17 +1717,17 @@ pub fn hhi_gauge(ui: &mut Ui, hhi_10000: f64) {
     p.rect_filled(
         Rect::from_min_max(bar_rect.min, egui::pos2(x15, bar_rect.bottom())),
         CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(13, 124, 82, 54),
+        Color32::from_rgba_unmultiplied(13, 154, 102, if pal.dark { 72 } else { 54 }),
     );
     p.rect_filled(
         Rect::from_min_max(egui::pos2(x15, bar_rect.top()), egui::pos2(x25, bar_rect.bottom())),
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(186, 96, 10, 58),
+        Color32::from_rgba_unmultiplied(212, 124, 18, if pal.dark { 76 } else { 58 }),
     );
     p.rect_filled(
         Rect::from_min_max(egui::pos2(x25, bar_rect.top()), bar_rect.max),
         CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(192, 32, 54, 48),
+        Color32::from_rgba_unmultiplied(216, 48, 74, if pal.dark { 68 } else { 48 }),
     );
 
     for div_x in [x15, x25] {
@@ -1105,14 +1736,14 @@ pub fn hhi_gauge(ui: &mut Ui, hhi_10000: f64) {
                 egui::pos2(div_x, bar_rect.top()),
                 egui::pos2(div_x, bar_rect.bottom()),
             ],
-            Stroke::new(1.0_f32, BORDER_STRONG),
+            Stroke::new(1.0_f32, pal.border_strong),
         );
     }
 
     p.rect_stroke(
         bar_rect,
         CornerRadius::same(4),
-        Stroke::new(1.0_f32, BORDER_SUBTLE),
+        Stroke::new(1.0_f32, pal.border_subtle),
         egui::StrokeKind::Inside,
     );
 
@@ -1125,14 +1756,14 @@ pub fn hhi_gauge(ui: &mut Ui, hhi_10000: f64) {
             egui::pos2(needle_x, bar_rect.top() - 1.5_f32),
             egui::pos2(needle_x, bar_rect.bottom() + 1.5_f32),
         ],
-        Stroke::new(4.0_f32, BG_CARD),
+        Stroke::new(4.0_f32, pal.bg_card),
     );
     p.line_segment(
         [
             egui::pos2(needle_x, bar_rect.top() - 2.0_f32),
             egui::pos2(needle_x, bar_rect.bottom() + 2.0_f32),
         ],
-        Stroke::new(2.2_f32, TEXT_PRIMARY),
+        Stroke::new(2.2_f32, pal.text_primary),
     );
 
     // Precision triangular pointer cap
@@ -1141,7 +1772,7 @@ pub fn hhi_gauge(ui: &mut Ui, hhi_10000: f64) {
         Pos2::new(needle_x + 3.6_f32, full_rect.top()),
         Pos2::new(needle_x, bar_rect.top() + 1.5_f32),
     ];
-    p.add(egui::Shape::convex_polygon(pointer, ACCENT_GOLD, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(pointer, pal.accent_gold, Stroke::NONE));
 
     let font = FontId::monospace(9.0_f32);
     let label_y = bar_rect.bottom() + 2.0_f32;
@@ -1150,47 +1781,48 @@ pub fn hhi_gauge(ui: &mut Ui, hhi_10000: f64) {
         Align2::LEFT_TOP,
         "0",
         font.clone(),
-        TEXT_MUTED,
+        pal.text_muted,
     );
     p.text(
         egui::pos2(x15, label_y),
         Align2::CENTER_TOP,
         "1,500",
         font.clone(),
-        ACCENT_EMERALD,
+        pal.accent_emerald,
     );
     p.text(
         egui::pos2(x25, label_y),
         Align2::CENTER_TOP,
         "2,500",
         font.clone(),
-        ACCENT_AMBER,
+        pal.accent_amber,
     );
     p.text(
         egui::pos2(bar_rect.right(), label_y),
         Align2::RIGHT_TOP,
         "10,000",
         font,
-        TEXT_MUTED,
+        pal.text_muted,
     );
 
     resp.on_hover_text(format!(
-        "유동성 집중도 기준 (DOJ/FTC HHI 구간 스케일)\n• 초록 (< 1,500): 분산 양호\n• 주황 (1,500 ~ 2,500): 중간 집중\n• 빨강 (> 2,500): 고집중 위험\n현재 수치: {hhi_10000:.0} / 10,000"
+        "Liquidity Concentration Scale (DOJ/FTC HHI Thresholds)\n• Green (< 1,500): Competitive\n• Amber (1,500 ~ 2,500): Moderate Concentration\n• Red (> 2,500): Highly Concentrated\nCurrent: {hhi_10000:.0} / 10,000"
     ));
 }
 
 pub fn sortable_header(ui: &mut Ui, label: &str, active: bool, desc: bool) -> bool {
+    let pal = palette(ui);
     let text = if active {
         format!("{label} {}", if desc { "▼" } else { "▲" })
     } else {
         format!("{label} ↕")
     };
-    let color = if active { ACCENT_GOLD } else { TEXT_SECONDARY };
+    let color = if active { pal.accent_gold } else { pal.text_secondary };
     ui.add(
         egui::Button::new(RichText::new(text).size(11.5_f32).strong().color(color)).frame(false),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
-    .on_hover_text("클릭하여 정렬 순서 변경")
+    .on_hover_text("Click to toggle sort order")
     .clicked()
 }
 
@@ -1229,9 +1861,9 @@ mod layout_tests {
     }
 
     const OPTS: [(Mode, &str); 3] = [
-        (Mode::A, "개별 듀얼 비교 차트 모드"),
-        (Mode::B, "다중 Z-Score 비교 차트 모드"),
-        (Mode::C, "상대 수익률(%) 비교 차트 모드"),
+        (Mode::A, "Dual Individual Comparison Chart Mode"),
+        (Mode::B, "Multi-Asset Z-Score Comparison Chart Mode"),
+        (Mode::C, "Relative Return (%) Comparison Chart Mode"),
     ];
 
     #[test]
@@ -1268,12 +1900,12 @@ mod layout_tests {
                         120.0,
                         |ui| {
                             for i in 0..8 {
-                                let _ = ui.button(format!("자산 칩 {i}"));
+                                let _ = ui.button(format!("Asset Chip {i}"));
                             }
                         },
                         |ui| {
-                            let _ = ui.button("실시간 새로고침");
-                            let _ = ui.button("JSON 내보내기");
+                            let _ = ui.button("Refresh Live");
+                            let _ = ui.button("Export JSON");
                         },
                     );
                 });
@@ -1294,10 +1926,10 @@ mod layout_tests {
                         "h",
                         200.0,
                         |ui| {
-                            let _ = ui.label("실시간 감시 워치리스트");
+                            let _ = ui.label("Live Surveillance Watchlist");
                         },
                         |ui| {
-                            let _ = ui.label("+비교 · 클릭선택");
+                            let _ = ui.label("+Compare · Click to Select");
                         },
                     );
                 });
@@ -1315,7 +1947,7 @@ mod layout_tests {
             avail = ui.available_width();
             let r = ui.scope(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for t in ["판단 불가 (커버리지 부족)", "이상치 풀 2곳", "RWA · Tokenized Gold"] {
+                    for t in ["Insufficient Coverage", "2 Outlier Pools", "RWA · Tokenized Gold"] {
                         status_pill(ui, t, Color32::RED);
                     }
                 });
@@ -1368,7 +2000,7 @@ mod tests {
     #[test]
     fn test_institutional_theme_locks_light_canvas_across_system_themes() {
         let ctx = egui::Context::default();
-        apply_institutional_theme(&ctx);
+        apply_default_theme(&ctx);
 
         assert_eq!(ctx.theme(), egui::Theme::Light);
         assert!(!ctx.style().visuals.dark_mode);
@@ -1377,5 +2009,16 @@ mod tests {
         ctx.set_theme(egui::Theme::Dark);
         assert_eq!(ctx.style().visuals.panel_fill, BG_CANVAS);
         assert!(!ctx.style().visuals.dark_mode);
+    }
+
+    #[test]
+    fn test_deep_sapphire_dark_theme_toggle_locks_dark_visuals() {
+        let ctx = egui::Context::default();
+        let mut t = TerminalTheme::IceAzureLight;
+        t.toggle();
+        assert_eq!(t, TerminalTheme::DeepSapphireDark);
+        apply_terminal_theme(&ctx, t);
+        assert!(ctx.style().visuals.dark_mode);
+        assert_eq!(ctx.style().visuals.panel_fill, palette_for(true).bg_canvas);
     }
 }

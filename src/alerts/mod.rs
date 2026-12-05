@@ -42,10 +42,10 @@ pub enum WhatsAppProvider {
 }
 
 impl WhatsAppProvider {
-    pub fn label_ko(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::MetaCloudApi => "Meta Cloud API",
-            Self::CallMeBotOrWebhook => "CallMeBot / 웹훅",
+            Self::CallMeBotOrWebhook => "CallMeBot / Webhook",
         }
     }
 }
@@ -126,7 +126,7 @@ pub struct WhatsAppConfig {
 }
 
 fn default_template_lang() -> String {
-    "ko".into()
+    "en".into()
 }
 
 impl Default for WhatsAppConfig {
@@ -208,12 +208,12 @@ pub enum AnomalyTriggerScope {
 }
 
 impl AnomalyTriggerScope {
-    pub fn label_ko(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::AllChannels => "전체 (거래량·가격)",
-            Self::VolumeOnly => "거래량만",
-            Self::PriceOnly => "가격만",
-            Self::SimultaneousBoth => "거래량·가격 동시",
+            Self::AllChannels => "All (Vol & Price)",
+            Self::VolumeOnly => "Volume Only",
+            Self::PriceOnly => "Price Only",
+            Self::SimultaneousBoth => "Vol & Price Both",
         }
     }
 }
@@ -290,37 +290,37 @@ impl AnomalyAlertRule {
             category: AlertCategory::Anomaly,
             symbol: tr.symbol.clone(),
             title: format!(
-                "[CMC 이상치 경보] {} ({} {:+.2}σ)",
+                "[CMC Anomaly Alert] {} ({} {:+.2}σ)",
                 tr.symbol,
-                dom_chan.label_ko(),
+                dom_chan.label(),
                 dom_z
             ),
             headline: format!(
-                "{} ({}) 설정 조건(|Z| ≥ {:.1}σ) 돌파가 감지되었습니다.",
+                "{} ({}) breached configured anomaly threshold (|Z| ≥ {:.1}σ).",
                 tr.symbol, tr.source, self.min_abs_z
             ),
             fields: vec![
                 (
-                    "현재 체결가".into(),
-                    format!("{} (평균 대비 {:+.2}%)", format_price(tr.latest_price), price_pct),
+                    "Last Price".into(),
+                    format!("{} ({:+.2}% vs mean)", format_price(tr.latest_price), price_pct),
                 ),
                 (
-                    "24h 거래량".into(),
+                    "24h Volume".into(),
                     format!(
-                        "{} (평소 대비 {:.2}배)",
+                        "{} ({:.2}x vs avg)",
                         format_usd_compact(tr.latest_volume),
                         vol_ratio
                     ),
                 ),
                 (
-                    "거래량 Z-Score".into(),
+                    "Volume Z-Score".into(),
                     format!(
                         "Welford {:+.2}σ / Rolling {:+.2}σ",
                         tr.latest_welford_vol_z, tr.latest_rolling_vol_z
                     ),
                 ),
                 (
-                    "가격 Z-Score".into(),
+                    "Price Z-Score".into(),
                     format!(
                         "Welford {:+.2}σ / Rolling {:+.2}σ",
                         tr.latest_welford_price_z, tr.latest_rolling_price_z
@@ -339,10 +339,10 @@ pub enum ConditionJoinMode {
 }
 
 impl ConditionJoinMode {
-    pub fn label_ko(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Any => "OR (단일 충족)",
-            Self::All => "AND (전체 충족)",
+            Self::Any => "OR (Any Match)",
+            Self::All => "AND (All Match)",
         }
     }
 }
@@ -406,7 +406,7 @@ impl LiquidityAlertRule {
             // outlier-free spread so a single stale pool cannot trigger it.
             if rep.spread.robust_spread_bps >= self.min_spread_bps {
                 matched_reasons.push(format!(
-                    "이상치 제외 스프레드 {:.1} bps (기준 ≥ {:.1} bps, 최대 {:.1} bps)",
+                    "Outlier-free spread {:.1} bps (min ≥ {:.1} bps, max {:.1} bps)",
                     rep.spread.robust_spread_bps, self.min_spread_bps, rep.spread.spread_bps
                 ));
             }
@@ -417,7 +417,7 @@ impl LiquidityAlertRule {
             // nothing about concentration, so it cannot satisfy the condition.
             if rep.hhi.is_reliable() && rep.hhi.hhi_10000 >= self.min_hhi {
                 matched_reasons.push(format!(
-                    "HHI 집중도 {:.0} (기준 ≥ {:.0}, 식별 거래량 {:.0}%)",
+                    "HHI concentration {:.0} (min ≥ {:.0}, identified vol {:.0}%)",
                     rep.hhi.hhi_10000, self.min_hhi, rep.hhi.coverage_pct
                 ));
             }
@@ -427,7 +427,7 @@ impl LiquidityAlertRule {
             let out_cnt = rep.deviation_bps_percentiles.outliers.len();
             if out_cnt >= self.min_outlier_venues {
                 matched_reasons.push(format!(
-                    "이상치 거래소 {}곳 (기준 ≥ {}곳)",
+                    "{} outlier venue(s) (min ≥ {})",
                     out_cnt, self.min_outlier_venues
                 ));
             }
@@ -436,7 +436,7 @@ impl LiquidityAlertRule {
             active_checks += 1;
             if rep.risk_score >= self.min_risk_score {
                 matched_reasons.push(format!(
-                    "리스크 점수 {:.1}/100 (기준 ≥ {:.1})",
+                    "Risk score {:.1}/100 (min ≥ {:.1})",
                     rep.risk_score, self.min_risk_score
                 ));
             }
@@ -466,15 +466,15 @@ impl LiquidityAlertRule {
             category: AlertCategory::LiquidityBoxPlot,
             symbol: rep.symbol.clone(),
             title: format!(
-                "[CMC 유동성·괴리 경보] {} ({})",
+                "[CMC Liquidity Alert] {} ({})",
                 rep.symbol,
-                rep.risk_level.label_ko()
+                rep.risk_level.label()
             ),
-            headline: format!("충족 조건: {}", matched_reasons.join(" · ")),
+            headline: format!("Matched: {}", matched_reasons.join(" · ")),
             fields: vec![
-                ("VWAP 기준가".into(), format_price(rep.spread.vwap)),
+                ("VWAP Reference".into(), format_price(rep.spread.vwap)),
                 (
-                    "최저~최고 스프레드".into(),
+                    "Min~Max Spread".into(),
                     format!(
                         "{} ~ {} ({:.1} bps)",
                         format_price(rep.spread.min_price),
@@ -483,13 +483,13 @@ impl LiquidityAlertRule {
                     ),
                 ),
                 (
-                    "유동성 집중도 (HHI)".into(),
-                    format!("{:.0}점 · 1위 {}", rep.hhi.hhi_10000, top_venue),
+                    "Concentration (HHI)".into(),
+                    format!("{:.0} pts · Top {}", rep.hhi.hhi_10000, top_venue),
                 ),
                 (
-                    "Box Plot 분포".into(),
+                    "Box Plot Dispersion".into(),
                     format!(
-                        "Q1 {:+.1} ~ 중앙 {:+.1} ~ Q3 {:+.1} bps (이상치 {}곳)",
+                        "Q1 {:+.1} ~ Med {:+.1} ~ Q3 {:+.1} bps ({} outliers)",
                         rep.deviation_bps_percentiles.q1,
                         rep.deviation_bps_percentiles.median,
                         rep.deviation_bps_percentiles.q3,
@@ -525,13 +525,13 @@ impl AlertPayload {
         Self {
             category: AlertCategory::TestMessage,
             symbol: symbol.to_string(),
-            title: format!("[CMC Private Quant Terminal] {source_label} 연동 테스트"),
-            headline: "텔레그램 · 디스코드 · 왓츠앱 실시간 알림 브릿지가 정상 연결되었습니다."
+            title: format!("[CMC Private Quant Terminal] {source_label} Connection Test"),
+            headline: "Telegram, Discord, and WhatsApp real-time alert bridge is connected."
                 .into(),
             fields: vec![
-                ("테스트 대상".into(), symbol.to_string()),
-                ("발송 채널".into(), source_label.to_string()),
-                ("상태".into(), "정상 수신 확인 (OK)".into()),
+                ("Target Symbol".into(), symbol.to_string()),
+                ("Channel".into(), source_label.to_string()),
+                ("Status".into(), "Delivery Verified (OK)".into()),
             ],
             timestamp_utc: Utc::now().to_rfc3339(),
         }
@@ -542,7 +542,7 @@ impl AlertPayload {
         for (k, v) in &self.fields {
             let _ = writeln!(out, "• {k}: {v}");
         }
-        let _ = write!(out, "시각: {}", self.timestamp_utc);
+        let _ = write!(out, "Time: {}", self.timestamp_utc);
         out
     }
 
@@ -713,9 +713,9 @@ async fn send_once(
             let status = resp.status().as_u16();
             if resp.status().is_success() {
                 let what = if channel == ChannelKind::Discord {
-                    "Embed 전송 완료"
+                    "Embed delivered"
                 } else {
-                    "전송 완료"
+                    "Delivered"
                 };
                 return (make(true, format!("{what} ({ms}ms)")), None);
             }
@@ -732,7 +732,7 @@ async fn send_once(
         // `without_url`: reqwest's Display embeds the request URL, which for Telegram carries
         // the bot token in its path and for CallMeBot the API key in its query.
         Err(e) => (
-            make(false, format!("연결 오류: {}", e.without_url())),
+            make(false, format!("Connection error: {}", e.without_url())),
             Some(Duration::from_millis(550)),
         ),
     }
@@ -759,13 +759,13 @@ fn failure_hint(channel: ChannelKind, status: u16, body: &str) -> &'static str {
     match channel {
         // 131047: re-engagement message (outside the 24h window) — needs an approved template.
         ChannelKind::WhatsApp if body.contains("131047") => {
-            " → 24시간 대화 창 밖입니다. Meta 승인 템플릿 이름을 설정하세요"
+            " → Outside 24h conversation window; configure an approved Meta template name"
         }
-        ChannelKind::Telegram if status == 401 => " → 봇 토큰을 확인하세요",
+        ChannelKind::Telegram if status == 401 => " → Verify your bot token",
         ChannelKind::Telegram if status == 400 && body.contains("chat not found") => {
-            " → chat_id를 확인하고 봇에게 먼저 메시지를 보내세요"
+            " → Verify chat_id and send a message to the bot first"
         }
-        ChannelKind::Discord if status == 404 => " → 웹훅이 삭제되었거나 URL이 틀렸습니다",
+        ChannelKind::Discord if status == 404 => " → Webhook was deleted or URL is invalid",
         _ => "",
     }
 }
@@ -867,7 +867,7 @@ fn whatsapp_request(http: &Client, cfg: &WhatsAppConfig, payload: &AlertPayload)
                 })
             } else {
                 let lang = if cfg.meta_template_lang.trim().is_empty() {
-                    "ko".to_string()
+                    "en".to_string()
                 } else {
                     cfg.meta_template_lang.trim().to_string()
                 };
@@ -912,10 +912,6 @@ fn whatsapp_request(http: &Client, cfg: &WhatsAppConfig, payload: &AlertPayload)
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// User-defined condition alerts ("1시간 변동률 ≥ +5%", "가격 ≤ 90,000달러", ...)
-// ---------------------------------------------------------------------------------------------
-
 /// Quantity a custom rule watches on each live tracker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CustomMetric {
@@ -949,16 +945,16 @@ impl CustomMetric {
         CustomMetric::ZScore,
     ];
 
-    pub fn label_ko(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Change1hPct => "1시간 변동률",
-            Self::Change24hPct => "24시간 변동률",
-            Self::StepChangePct => "직전 수신 대비 변동률",
-            Self::ChangeFromReferencePct => "기준가 대비 변동률",
-            Self::PriceUsd => "현재가",
-            Self::VolumeVsAveragePct => "거래량 평소 대비",
-            Self::Volume24hUsd => "24시간 거래량",
-            Self::ZScore => "이상치 Z-Score",
+            Self::Change1hPct => "1h Change",
+            Self::Change24hPct => "24h Change",
+            Self::StepChangePct => "Tick-to-Tick Change",
+            Self::ChangeFromReferencePct => "Change vs Ref Price",
+            Self::PriceUsd => "Last Price",
+            Self::VolumeVsAveragePct => "Volume vs Avg",
+            Self::Volume24hUsd => "24h Volume",
+            Self::ZScore => "Anomaly Z-Score",
         }
     }
 
@@ -1031,15 +1027,15 @@ impl CustomComparator {
         match self {
             Self::AtLeast => "≥",
             Self::AtMost => "≤",
-            Self::AbsAtLeast => "|값| ≥",
+            Self::AbsAtLeast => "|val| ≥",
         }
     }
 
-    pub fn label_ko(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::AtLeast => "이상 (≥)",
-            Self::AtMost => "이하 (≤)",
-            Self::AbsAtLeast => "절댓값 이상 (±)",
+            Self::AtLeast => "At Least (≥)",
+            Self::AtMost => "At Most (≤)",
+            Self::AbsAtLeast => "Abs At Least (±)",
         }
     }
 
@@ -1061,10 +1057,10 @@ pub enum CustomTriggerMode {
 }
 
 impl CustomTriggerMode {
-    pub fn label_ko(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::OnCross => "돌파 시 1회",
-            Self::WhileTrue => "유지 중 반복",
+            Self::OnCross => "Once on Cross",
+            Self::WhileTrue => "Repeat While Active",
         }
     }
 }
@@ -1110,10 +1106,10 @@ impl CustomAlertRule {
         }
     }
 
-    /// Human readable condition, e.g. `BTC · 1시간 변동률 |값| ≥ 3.00%`.
+    /// Human readable condition, e.g. `BTC · 1h Change |val| ≥ 3.00%`.
     pub fn describe(&self) -> String {
         let target = if self.symbol_filter.trim().is_empty() {
-            "전체 종목".to_string()
+            "All Assets".to_string()
         } else {
             self.symbol_filter.trim().to_string()
         };
@@ -1124,13 +1120,13 @@ impl CustomAlertRule {
             _ => format!("{:.2}%", self.threshold),
         };
         let reference = if self.metric == CustomMetric::ChangeFromReferencePct {
-            format!(" (기준가 {})", format_price(self.reference_price))
+            format!(" (ref {})", format_price(self.reference_price))
         } else {
             String::new()
         };
         format!(
             "{target} · {}{reference} {} {thr}",
-            self.metric.label_ko(),
+            self.metric.label(),
             self.comparator.symbol()
         )
     }
@@ -1153,7 +1149,7 @@ impl CustomAlertRule {
 
     pub fn build_payload(&self, tr: &AssetAnomalyTracker, value: f64) -> AlertPayload {
         let label = if self.name.trim().is_empty() {
-            self.metric.label_ko().to_string()
+            self.metric.label().to_string()
         } else {
             self.name.trim().to_string()
         };
@@ -1161,17 +1157,17 @@ impl CustomAlertRule {
             category: AlertCategory::Custom,
             symbol: tr.symbol.clone(),
             title: format!(
-                "[CMC 조건 알림] {} · {} {}",
+                "[CMC Rule Alert] {} · {} {}",
                 tr.symbol,
                 label,
                 self.metric.format_value(value)
             ),
-            headline: format!("설정 조건 충족: {}", self.describe()),
+            headline: format!("Rule matched: {}", self.describe()),
             fields: vec![
-                ("현재가".into(), format_price(tr.latest_price)),
-                ("1시간 / 24시간".into(), format!("{:+.2}% / {:+.2}%", tr.latest_change_1h, tr.latest_change_24h)),
-                ("24h 거래량".into(), format_usd_compact(tr.latest_volume)),
-                ("출처".into(), tr.source.clone()),
+                ("Last Price".into(), format_price(tr.latest_price)),
+                ("1h / 24h".into(), format!("{:+.2}% / {:+.2}%", tr.latest_change_1h, tr.latest_change_24h)),
+                ("24h Volume".into(), format_usd_compact(tr.latest_volume)),
+                ("Source".into(), tr.source.clone()),
             ],
             timestamp_utc: Utc::now().to_rfc3339(),
         }
@@ -1258,13 +1254,18 @@ pub fn percent_encode_query(input: &str) -> String {
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let cleaned = s.replace(['\r', '\n'], " ");
-    let chars: Vec<char> = cleaned.chars().collect();
-    if chars.len() <= max_chars {
-        cleaned
-    } else {
-        format!("{}…", chars[..max_chars].iter().collect::<String>())
+    let mut out = String::with_capacity(s.len().min(max_chars + 4));
+    for (i, ch) in s.chars().enumerate() {
+        if i == max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(match ch {
+            '\r' | '\n' => ' ',
+            other => other,
+        });
     }
+    out
 }
 
 #[cfg(test)]
@@ -1442,7 +1443,7 @@ mod tests {
         let back: CustomAlertRule = serde_json::from_str(&json).unwrap();
         assert_eq!(back.metric, CustomMetric::VolumeVsAveragePct);
         assert_eq!(back.threshold, 50.0);
-        assert!(back.describe().contains("거래량 평소 대비"));
+        assert!(back.describe().contains("Volume vs Avg"));
     }
 
     #[test]
@@ -1451,7 +1452,7 @@ mod tests {
         cfg.telegram.bot_token = "123456:ABCdefGhIJKlmnoPQRstu".into();
         cfg.discord.webhook_url = "https://discord.com/api/webhooks/42/SeCrEtWeBhOoKtOkEn".into();
         let secrets = cfg.secret_values();
-        let leaked = "연결 오류: error sending request for url (https://api.telegram.org/bot123456:ABCdefGhIJKlmnoPQRstu/sendMessage) · https://discord.com/api/webhooks/42/SeCrEtWeBhOoKtOkEn";
+        let leaked = "Connection error: error sending request for url (https://api.telegram.org/bot123456:ABCdefGhIJKlmnoPQRstu/sendMessage) · https://discord.com/api/webhooks/42/SeCrEtWeBhOoKtOkEn";
         let clean = redact_secrets(leaked, &secrets);
         assert!(!clean.contains("ABCdefGhIJ"), "{clean}");
         assert!(!clean.contains("SeCrEtWeBhOoKtOkEn"), "{clean}");
@@ -1492,9 +1493,9 @@ mod tests {
 
     #[test]
     fn test_whatsapp_template_param_is_single_line() {
-        let p = template_param_text("[제목]\n본문  줄\n\n• 필드:    값\t끝");
+        let p = template_param_text("[Title]\nBody  line\n\n• Field:    value\tend");
         assert!(!p.contains('\n') && !p.contains('\t') && !p.contains("  "), "{p}");
-        assert!(p.contains("[제목] · 본문 줄 · • 필드: 값 끝"), "{p}");
+        assert!(p.contains("[Title] · Body line · • Field: value end"), "{p}");
     }
 
     #[test]

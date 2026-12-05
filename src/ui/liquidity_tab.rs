@@ -1,17 +1,17 @@
 use crate::alerts::{AlertChannelsConfig, ConditionJoinMode, LiquidityAlertRule};
 use crate::stats::liquidity::{AssetLiquidityReport, ConcentrationGrade, MarketType, RiskLevel};
+use crate::stats::online::AssetAnomalyTracker;
 use crate::ui::theme::{
-    accent_bar, alert_drawer_frame, card_frame, channel_toggle_chip, gold_action_button, hhi_gauge,
-    ensure_room_in_row, insight_banner, slider_room, leading_trailing_row, fitted_label, loading_card, plain_columns, text_width, section_heading, segmented_control, sortable_header, status_pill,
-    ACCENT_AMBER, ACCENT_CRIMSON, ACCENT_CYAN, ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD,
-    ACCENT_GOLD_METALLIC, ACCENT_ROSE, ACCENT_TELEGRAM, ACCENT_VIOLET, ACCENT_WHATSAPP, BG_CARD,
-    BORDER_HAIRLINE, BORDER_STRONG, BORDER_SUBTLE, KPI_CARD_MIN_HEIGHT, TEXT_GOLD_STRONG,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    accent_bar, alert_drawer_frame_in, card_frame_in, channel_toggle_chip, delta_pill,
+    ensure_room_in_row, fitted_label, gold_action_button, hhi_gauge, insight_banner,
+    leading_trailing_row, loading_card, mini_sparkline, palette, plain_columns, section_heading,
+    segmented_control, slider_room, sortable_header, status_pill, text_width, ACCENT_DISCORD,
+    ACCENT_TELEGRAM, ACCENT_WHATSAPP, KPI_CARD_MIN_HEIGHT,
 };
 use crate::ui::{abbreviate_venue_label, format_price, format_usd_compact};
 use egui::{
-    Color32, CornerRadius, CursorIcon, Frame, Id, Margin, ProgressBar, RichText, ScrollArea,
-    Sense, Stroke, Ui, Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Margin, ProgressBar, Rect,
+    RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{
@@ -69,6 +69,8 @@ pub struct LiquidityViewContext<'a> {
     pub has_api_key: bool,
     pub in_flight_rwa: bool,
     pub reports: &'a [AssetLiquidityReport],
+    pub trackers: &'a [AssetAnomalyTracker],
+    pub z_threshold: f64,
     pub selected_idx: &'a mut usize,
     pub boxplot_mode: &'a mut BoxPlotViewMode,
     pub compared_assets: &'a mut Vec<String>,
@@ -88,34 +90,36 @@ pub struct LiquidityTabActions {
     pub send_test_alert_for_selected: bool,
     pub open_mcp_center: bool,
     pub focus_api_key: bool,
+    pub jump_to_anomaly_symbol: Option<String>,
 }
 
 pub fn render_liquidity_tab(ui: &mut Ui, ctx: LiquidityViewContext<'_>) -> LiquidityTabActions {
     let mut actions = LiquidityTabActions::default();
+    let pal = palette(ui);
 
     if ctx.reports.is_empty() {
         if !ctx.has_api_key {
-            card_frame().show(ui, |ui| {
+            card_frame_in(ui).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                accent_bar(ui, ACCENT_GOLD);
+                accent_bar(ui, pal.accent_gold);
                 ui.vertical_centered(|ui| {
                     ui.add_space(28.0_f32);
                     ui.label(
-                        RichText::new("실시간 유동성 · 거래소 괴리율 분석을 위해 CMC API Key가 필요합니다")
+                        RichText::new("CMC API Key Required for Live Cross-Venue Liquidity & Dispersion Analysis")
                             .strong()
                             .size(16.0_f32)
-                            .color(TEXT_PRIMARY),
+                            .color(pal.text_primary),
                     );
                     ui.add_space(6.0_f32);
                     ui.label(
                         RichText::new(
-                            "시뮬레이션 데이터 없이 100% 실시간 CMC Spot · 5대 글로벌 CEX · 온체인 DEX 풀을 병렬 교차 검증합니다.\n'03 알림 · MCP 센터'에서 API Key를 연결해 주세요.",
+                            "Cross-validates 100% live CMC Spot, 5 global CEXs, and on-chain DEX pools in parallel with zero simulated data.\nConnect your API key in '03 Alerts · MCP Hub'.",
                         )
                         .size(12.0_f32)
-                        .color(TEXT_SECONDARY),
+                        .color(pal.text_secondary),
                     );
                     ui.add_space(14.0_f32);
-                    if gold_action_button(ui, "03 알림 · MCP 센터에서 API Key 등록하기", true) {
+                    if gold_action_button(ui, "Configure API Key in 03 Alerts · MCP Hub", true) {
                         actions.open_mcp_center = true;
                         actions.focus_api_key = true;
                     }
@@ -125,17 +129,17 @@ pub fn render_liquidity_tab(ui: &mut Ui, ctx: LiquidityViewContext<'_>) -> Liqui
         } else if ctx.in_flight_rwa {
             loading_card(
                 ui,
-                "실시간 멀티거래소(Binance·Bybit·OKX·Kraken·Bitfinex) 및 DEX 풀을 교차 분석 중입니다...",
-                "CMC 기준 시세와 온체인 유동성 풀의 HHI 집중도·사분위 괴리율을 병렬 계산하고 있습니다.",
+                "Cross-analyzing live global CEX books (Binance · Bybit · OKX · Kraken · Bitfinex) and DEX pools...",
+                "Computing HHI concentration and quartile dispersion against CMC reference quotes in parallel.",
             );
         } else {
             loading_card(
                 ui,
-                "실시간 유동성 스냅샷이 아직 수신되지 않았습니다",
-                "아래 버튼을 눌러 최신 거래소·DEX 마켓 페어와 Box Plot 통계를 즉시 불러오세요.",
+                "No live liquidity snapshot received yet",
+                "Click below to fetch live CEX/DEX venue pairs and Box Plot dispersion statistics immediately.",
             );
             ui.add_space(6.0_f32);
-            if gold_action_button(ui, "실시간 마켓 페어 지금 불러오기", true) {
+            if gold_action_button(ui, "Fetch Live Venue Pairs Now", true) {
                 actions.refresh_rwa_data = true;
             }
         }
@@ -177,7 +181,13 @@ pub fn render_liquidity_tab(ui: &mut Ui, ctx: LiquidityViewContext<'_>) -> Liqui
 
     {
         let selected = &ctx.reports[*ctx.selected_idx];
-        render_liquidity_verdict_banner(ui, selected);
+        render_liquidity_verdict_banner(
+            ui,
+            selected,
+            ctx.trackers,
+            ctx.z_threshold,
+            &mut actions,
+        );
         ui.add_space(8.0_f32);
         render_liquidity_kpis(ui, selected);
     }
@@ -247,26 +257,32 @@ fn render_asset_selector_strip(
     show_alert_drawer: &mut bool,
     actions: &mut LiquidityTabActions,
 ) {
+    let pal = palette(ui);
     leading_trailing_row(ui, "liquidity_asset_strip", 300.0_f32, |ui| {
         ui.label(
-            RichText::new("상세 분석 자산")
+            RichText::new("Inspect Asset")
                 .strong()
                 .size(12.5_f32)
-                .color(TEXT_SECONDARY),
+                .color(pal.text_secondary),
         );
 
         for (idx, r) in reports.iter().enumerate() {
             let is_sel = idx == *selected_idx;
-            let r_col = risk_color(r.risk_level);
+            let r_col = risk_color_ui(ui, r.risk_level);
             let bg = if is_sel {
-                Color32::from_rgba_unmultiplied(36, 108, 236, 44)
+                Color32::from_rgba_unmultiplied(
+                    pal.accent_gold.r(),
+                    pal.accent_gold.g(),
+                    pal.accent_gold.b(),
+                    if pal.dark { 58 } else { 44 },
+                )
             } else {
-                BG_CARD
+                pal.bg_card
             };
             let stroke = if is_sel {
-                Stroke::new(1.6_f32, ACCENT_GOLD)
+                Stroke::new(1.6_f32, pal.accent_gold)
             } else {
-                Stroke::new(1.0_f32, BORDER_SUBTLE)
+                Stroke::new(1.0_f32, pal.border_subtle)
             };
 
             ensure_room_in_row(
@@ -287,9 +303,9 @@ fn render_asset_selector_strip(
                                 .strong()
                                 .size(12.5_f32)
                                 .color(if is_sel {
-                                    TEXT_GOLD_STRONG
+                                    pal.text_gold_strong
                                 } else {
-                                    TEXT_PRIMARY
+                                    pal.text_primary
                                 }),
                         );
                         ui.label(
@@ -306,14 +322,14 @@ fn render_asset_selector_strip(
                 .interact(Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text(format!(
-                    "{} ({})\n실시간 마켓 수: {}곳 · HHI: {:.0} · 스프레드: {:.1} bps",
+                    "{} ({})\nLive venues: {} · HHI: {:.0} · Spread: {:.1} bps",
                     r.name, r.category, r.market_count, r.hhi.hhi_10000, r.spread.spread_bps
                 ));
             if click_resp.hovered() && !is_sel {
                 ui.painter().rect_stroke(
                     click_resp.rect,
                     CornerRadius::same(9),
-                    Stroke::new(1.2_f32, ACCENT_GOLD),
+                    Stroke::new(1.2_f32, pal.accent_gold),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -324,24 +340,24 @@ fn render_asset_selector_strip(
     }, |ui| {
         {
             let alert_btn = if alert_enabled {
-                "유동성 알림 ON · 조건"
+                "Liquidity Alerts ON · Rules"
             } else if *show_alert_drawer {
-                "알림 조건 접기"
+                "Hide Alert Rules"
             } else {
-                "메신저 알림 조건 설정"
+                "Configure Alert Rules"
             };
             if gold_action_button(ui, alert_btn, alert_enabled || *show_alert_drawer) {
                 *show_alert_drawer = !*show_alert_drawer;
             }
             if ui
-                .button("JSON 내보내기")
+                .button("Export JSON")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
                 actions.export_liquidity_json = true;
             }
             if ui
-                .button("실시간 새로고침")
+                .button("Refresh Live")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
@@ -359,6 +375,7 @@ fn render_liquidity_alert_drawer(
     channels: &AlertChannelsConfig,
     actions: &mut LiquidityTabActions,
 ) {
+    let pal = palette(ui);
     let sel_sym = reports
         .get(selected_idx)
         .map(|r| r.symbol.as_str())
@@ -372,13 +389,13 @@ fn render_liquidity_alert_drawer(
         })
         .count();
 
-    alert_drawer_frame(rule.enabled).show(ui, |ui| {
+    alert_drawer_frame_in(ui, rule.enabled).show(ui, |ui| {
         accent_bar(
             ui,
             if rule.enabled {
-                ACCENT_GOLD
+                pal.accent_gold
             } else {
-                ACCENT_GOLD_METALLIC
+                pal.accent_gold_metallic
             },
         );
 
@@ -388,10 +405,10 @@ fn render_liquidity_alert_drawer(
             if ui
                 .checkbox(
                     &mut rule.enabled,
-                    RichText::new("유동성 · Box Plot 조건부 푸시 알림")
+                    RichText::new("Liquidity · Box Plot Conditional Push Alerts")
                         .strong()
                         .size(13.0_f32)
-                        .color(TEXT_PRIMARY),
+                        .color(pal.text_primary),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .changed()
@@ -403,8 +420,8 @@ fn render_liquidity_alert_drawer(
                 ui,
                 &mut rule.join_mode,
                 &[
-                    (ConditionJoinMode::Any, "OR (단일 충족)"),
-                    (ConditionJoinMode::All, "AND (전체 충족)"),
+                    (ConditionJoinMode::Any, "OR (Any Match)"),
+                    (ConditionJoinMode::All, "AND (All Match)"),
                 ],
             ) {
                 actions.alert_rule_changed = true;
@@ -440,23 +457,23 @@ fn render_liquidity_alert_drawer(
 
             status_pill(
                 ui,
-                &format!("현재 충족 {matching_now}자산"),
+                &format!("Matching {matching_now}"),
                 if matching_now > 0 {
-                    ACCENT_CRIMSON
+                    pal.accent_crimson
                 } else {
-                    ACCENT_EMERALD
+                    pal.accent_emerald
                 },
             );
 
         }, |ui| {
             if ui
-                .button("채널 토큰·웹훅 설정")
+                .button("Channel Credentials")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
                 open_center = true;
             }
-            if gold_action_button(ui, &format!("{sel_sym} 리포트 즉시 발송"), false) {
+            if gold_action_button(ui, &format!("Send {sel_sym} Briefing"), false) {
                 send_now = true;
             }
         });
@@ -471,7 +488,7 @@ fn render_liquidity_alert_drawer(
 
         ui.horizontal_wrapped(|ui| {
             if ui
-                .checkbox(&mut rule.check_spread, "스프레드(이상치 제외) ≥")
+                .checkbox(&mut rule.check_spread, "Outlier-Free Spread ≥")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .changed()
             {
@@ -514,7 +531,7 @@ fn render_liquidity_alert_drawer(
 
             ui.separator();
             if ui
-                .checkbox(&mut rule.check_outliers, "이상치 풀 ≥")
+                .checkbox(&mut rule.check_outliers, "Outlier Pools ≥")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .changed()
             {
@@ -525,7 +542,7 @@ fn render_liquidity_alert_drawer(
             if ui
                 .add_enabled(
                     rule.check_outliers,
-                    egui::Slider::new(&mut out_i32, 1..=5).suffix("곳"),
+                    egui::Slider::new(&mut out_i32, 1..=5).suffix(" pools"),
                 )
                 .changed()
             {
@@ -535,7 +552,7 @@ fn render_liquidity_alert_drawer(
 
             ui.separator();
             if ui
-                .checkbox(&mut rule.check_risk_score, "리스크 ≥")
+                .checkbox(&mut rule.check_risk_score, "Risk ≥")
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .changed()
             {
@@ -548,7 +565,7 @@ fn render_liquidity_alert_drawer(
                     egui::Slider::new(&mut rule.min_risk_score, 20.0..=95.0)
                         .step_by(1.0)
                         .fixed_decimals(0)
-                        .suffix("점"),
+                        .suffix(" pts"),
                 )
                 .changed()
             {
@@ -556,22 +573,22 @@ fn render_liquidity_alert_drawer(
             }
 
             let mut cd_i32 = rule.cooldown_secs as i32;
-            ui.label(RichText::new("쿨다운:").size(11.5_f32).color(TEXT_SECONDARY));
+            ui.label(RichText::new("Cooldown:").size(11.5_f32).color(pal.text_secondary));
             ensure_room_in_row(ui, slider_room(ui));
             if ui
-                .add(egui::Slider::new(&mut cd_i32, 30..=900).suffix("초"))
+                .add(egui::Slider::new(&mut cd_i32, 30..=900).suffix("s"))
                 .changed()
             {
                 rule.cooldown_secs = cd_i32 as u64;
                 actions.alert_rule_changed = true;
             }
 
-            ui.label(RichText::new("자산 필터:").size(11.5_f32).color(TEXT_SECONDARY));
+            ui.label(RichText::new("Asset Filter:").size(11.5_f32).color(pal.text_secondary));
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut rule.symbol_filter)
                         .desired_width(130.0_f32)
-                        .hint_text("전체 (예: PAXG, USDY)"),
+                        .hint_text("All (e.g. PAXG, USDY)"),
                 )
                 .changed()
             {
@@ -581,7 +598,31 @@ fn render_liquidity_alert_drawer(
     });
 }
 
-fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport) {
+fn find_matching_anomaly_tracker<'a>(
+    trackers: &'a [AssetAnomalyTracker],
+    symbol: &str,
+) -> Option<&'a AssetAnomalyTracker> {
+    trackers
+        .iter()
+        .find(|t| t.source.contains("Spot") && t.symbol.eq_ignore_ascii_case(symbol))
+        .or_else(|| trackers.iter().find(|t| t.symbol.eq_ignore_ascii_case(symbol)))
+        .or_else(|| {
+            trackers.iter().find(|t| {
+                t.symbol
+                    .split(['/', ' ', '['])
+                    .any(|tok| tok.eq_ignore_ascii_case(symbol))
+            })
+        })
+}
+
+fn render_liquidity_verdict_banner(
+    ui: &mut Ui,
+    selected: &AssetLiquidityReport,
+    trackers: &[AssetAnomalyTracker],
+    z_threshold: f64,
+    actions: &mut LiquidityTabActions,
+) {
+    let pal = palette(ui);
     let top_venue = selected
         .market_rows
         .iter()
@@ -600,28 +641,28 @@ fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport)
         .max_by(|a, b| a.price_usd.total_cmp(&b.price_usd));
 
     let conc_desc = if !selected.hhi.is_reliable() {
-        "집중도는 판단할 수 없으며"
+        "concentration cannot be rated reliably"
     } else {
         match selected.hhi.grade {
-            ConcentrationGrade::Competitive => "거래소에 고르게 분산되어 있으며",
-            ConcentrationGrade::Moderate => "일부 주요 거래소에 다소 집중되어 있으며",
+            ConcentrationGrade::Competitive => "liquidity is well distributed across venues",
+            ConcentrationGrade::Moderate => "liquidity is moderately concentrated in leading venues",
             ConcentrationGrade::HighlyConcentrated => {
-                "상위 거래소 쏠림이 강해 유동성 집중 리스크가 높으며"
+                "liquidity is heavily concentrated in top venues"
             }
         }
     };
 
     let headline = format!(
-        "{} ({}) — {} (리스크 {:.0}/100)",
+        "{} ({}) — {} (Risk {:.0}/100)",
         selected.symbol,
         selected.name,
-        selected.risk_level.label_ko(),
+        selected.risk_level.label(),
         selected.risk_score
     );
 
     let price_detail = match (min_venue, max_venue) {
         (Some(lo), Some(hi)) if selected.market_count > 1 => format!(
-            "최저가 {}({})와 최고가 {}({}) 간 가격 차이는 {:.3}% ({:.1} bps)입니다.",
+            "Low {} ({}) ↔ High {} ({}) spread {:.3}% ({:.1} bps).",
             lo.exchange,
             format_price(lo.price_usd),
             hi.exchange,
@@ -629,16 +670,16 @@ fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport)
             selected.spread.max_min_spread_pct,
             selected.spread.spread_bps
         ),
-        _ => "단일 집계 기준입니다.".to_string(),
+        _ => "Single venue reference.".to_string(),
     };
 
     let coverage_note = if selected.hhi.is_reliable() {
         String::new()
     } else {
-        format!(" (커버리지 {:.0}%)", selected.hhi.coverage_pct)
+        format!(" (coverage {:.0}%)", selected.hhi.coverage_pct)
     };
     let subtext = format!(
-        "식별된 {}개 마켓 중 1위({}) 점유율 {:.1}%로 {}, {}{}",
+        "Across {} identified venues, top venue ({}) holds {:.1}% share ({}); {}{}",
         selected.market_count,
         top_venue,
         selected.hhi.top1_share_pct,
@@ -647,42 +688,175 @@ fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport)
         coverage_note
     );
 
+    let matched_tr = find_matching_anomaly_tracker(trackers, &selected.symbol);
+    let mut jump_sym: Option<String> = None;
+
     insight_banner(
         ui,
-        risk_color(selected.risk_level),
+        risk_color_ui(ui, selected.risk_level),
         short_risk(selected.risk_level),
         &headline,
         &subtext,
         |ui| {
-            status_pill(ui, &selected.category, ACCENT_GOLD);
+            if let Some(tr) = matched_tr {
+                let reg = tr.signal_regime(z_threshold);
+                let (_, dz) = tr.dominant_channel_and_z();
+                let btn_txt = format!(
+                    "Series {} ({dz:+.1}σ) ↗",
+                    reg.short_tag()
+                );
+                if gold_action_button(ui, &btn_txt, reg.is_breach()) {
+                    jump_sym = Some(tr.symbol.clone());
+                }
+            }
+            status_pill(ui, &selected.category, pal.accent_gold);
         },
     );
+    if let Some(sym) = jump_sym {
+        actions.jump_to_anomaly_symbol = Some(sym);
+    }
+}
+
+/// Visual horizontal execution bridge: `[min_venue] ━━━[Q1..Q3]━━●(VWAP)━━▶ [max_venue]`.
+fn render_spread_bridge_bar(ui: &mut Ui, selected: &AssetLiquidityReport) {
+    let pal = palette(ui);
+    let width = ui.available_width().max(110.0_f32);
+    let (full_rect, resp) = ui.allocate_exact_size(Vec2::new(width, 26.0_f32), Sense::hover());
+    let track = Rect::from_min_max(
+        egui::pos2(full_rect.left() + 2.0_f32, full_rect.top() + 3.0_f32),
+        egui::pos2(full_rect.right() - 2.0_f32, full_rect.top() + 12.0_f32),
+    );
+    let p = ui.painter();
+
+    p.rect_filled(track, CornerRadius::same(4), pal.bg_inset);
+    p.rect_stroke(
+        track,
+        CornerRadius::same(4),
+        Stroke::new(1.0_f32, pal.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+
+    let lo = selected.spread.min_price;
+    let hi = selected.spread.max_price;
+    let span = (hi - lo).max(0.0);
+    if span > 1e-12 && track.width() > 12.0_f32 {
+        let q1_f = ((selected.price_percentiles.q1 - lo) / span).clamp(0.0, 1.0) as f32;
+        let q3_f = ((selected.price_percentiles.q3 - lo) / span).clamp(0.0, 1.0) as f32;
+        let vwap_f = ((selected.spread.vwap - lo) / span).clamp(0.0, 1.0) as f32;
+
+        let iqr_rect = Rect::from_min_max(
+            egui::pos2(track.left() + q1_f * track.width(), track.top() + 1.0_f32),
+            egui::pos2(
+                (track.left() + q3_f * track.width()).max(track.left() + q1_f * track.width() + 3.0_f32),
+                track.bottom() - 1.0_f32,
+            ),
+        );
+        p.rect_filled(
+            iqr_rect,
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(
+                pal.accent_cyan.r(),
+                pal.accent_cyan.g(),
+                pal.accent_cyan.b(),
+                if pal.dark { 95 } else { 70 },
+            ),
+        );
+
+        // Min (cheap buy) dot on left, Max (rich sell) dot on right, VWAP pin in middle
+        p.circle_filled(
+            egui::pos2(track.left() + 3.0_f32, track.center().y),
+            3.0_f32,
+            pal.accent_emerald,
+        );
+        p.circle_filled(
+            egui::pos2(track.right() - 3.0_f32, track.center().y),
+            3.0_f32,
+            pal.accent_crimson,
+        );
+        let vx = (track.left() + vwap_f * track.width())
+            .clamp(track.left() + 4.0_f32, track.right() - 4.0_f32);
+        p.line_segment(
+            [
+                egui::pos2(vx, track.top() - 2.0_f32),
+                egui::pos2(vx, track.bottom() + 2.0_f32),
+            ],
+            Stroke::new(2.2_f32, pal.accent_gold),
+        );
+    }
+
+    let font = FontId::monospace(9.0_f32);
+    let min_lbl = if selected.spread.min_venue.is_empty() {
+        "Low".to_string()
+    } else {
+        format!("Low {}", abbreviate_venue_label(&selected.spread.min_venue, 9))
+    };
+    let max_lbl = if selected.spread.max_venue.is_empty() {
+        "High".to_string()
+    } else {
+        format!("High {}", abbreviate_venue_label(&selected.spread.max_venue, 9))
+    };
+    let ly = track.bottom() + 2.0_f32;
+    p.text(
+        egui::pos2(track.left(), ly),
+        Align2::LEFT_TOP,
+        min_lbl,
+        font.clone(),
+        pal.accent_emerald,
+    );
+    p.text(
+        egui::pos2(track.center().x, ly),
+        Align2::CENTER_TOP,
+        "VWAP",
+        font.clone(),
+        pal.accent_gold,
+    );
+    p.text(
+        egui::pos2(track.right(), ly),
+        Align2::RIGHT_TOP,
+        max_lbl,
+        font,
+        pal.accent_crimson,
+    );
+
+    resp.on_hover_text(format!(
+        "Execution Price Bridge (Green = Lowest Ask · Cyan Band = Q1~Q3 Core IQR · Gold Pin = VWAP · Red = Highest Bid)\n• Low: {} ({})\n• VWAP: {}\n• High: {} ({})\n• Outlier-Free Spread: {:.1} bps",
+        selected.spread.min_venue,
+        format_price(selected.spread.min_price),
+        format_price(selected.spread.vwap),
+        selected.spread.max_venue,
+        format_price(selected.spread.max_price),
+        selected.spread.robust_spread_bps
+    ));
 }
 
 fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
     plain_columns(ui, 3, |cols| {
-        card_frame().show(&mut cols[0], |ui| {
+        let pal0 = palette(&cols[0]);
+        card_frame_in(&cols[0]).show(&mut cols[0], |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(KPI_CARD_MIN_HEIGHT);
-            let accent = grade_color(selected.hhi.grade);
+            let accent = grade_color_ui(ui, selected.hhi.grade);
             accent_bar(ui, accent);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("유동성 쏠림 지수 (DOJ/FTC HHI)")
+                    RichText::new("Liquidity Concentration (DOJ/FTC HHI)")
                         .size(11.5_f32)
                         .strong()
-                        .color(TEXT_SECONDARY),
+                        .color(pal0.text_secondary),
                 );
                 if selected.hhi.is_reliable() {
-                    status_pill(ui, selected.hhi.grade.label_ko(), accent);
+                    status_pill(ui, selected.hhi.grade.label(), accent);
                 } else {
-                    status_pill(ui, "판단 불가 (커버리지 부족)", ACCENT_AMBER);
+                    status_pill(ui, "Low Coverage", pal0.accent_amber);
+                }
+                if selected.delta.has_prior {
+                    delta_pill(ui, selected.delta.d_hhi_10000, "", 0, true, 5.0);
                 }
             });
             fitted_label(
                 ui,
                 &format!(
-                    "{:.0}점  (식별 거래소 기준 실질 {:.1}곳)",
+                    "{:.0} pts  ({:.1} effective venues)",
                     selected.hhi.hhi_10000, selected.hhi.effective_markets
                 ),
                 18.5_f32,
@@ -694,122 +868,132 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
             hhi_gauge(ui, selected.hhi.hhi_10000);
             ui.label(
                 RichText::new(format!(
-                    "1위 {:.1}% · 상위 3곳 {:.1}% · 총 거래량 {}",
+                    "Top 1 {:.1}% · Top 3 {:.1}% · Total Vol {}",
                     selected.hhi.top1_share_pct,
                     selected.hhi.top3_share_pct,
                     format_usd_compact(selected.total_volume_24h)
                 ))
                 .size(10.5_f32)
-                .color(TEXT_MUTED),
+                .color(pal0.text_muted),
             );
             ui.label(
                 RichText::new(format!(
-                    "식별 거래소 커버리지 {:.0}% (나머지는 '기타' 합산 추정치라 HHI에서 제외){}",
+                    "Identified coverage {:.0}% (residual bucket excluded from HHI){}",
                     selected.hhi.coverage_pct,
-                    if selected.hhi.is_reliable() { "" } else { " · 참고용" }
+                    if selected.hhi.is_reliable() { "" } else { " · Reference only" }
                 ))
                 .size(10.0_f32)
-                .color(if selected.hhi.is_reliable() { TEXT_MUTED } else { ACCENT_AMBER }),
+                .color(if selected.hhi.is_reliable() {
+                    pal0.text_muted
+                } else {
+                    pal0.accent_amber
+                }),
             )
             .on_hover_text(
-                "CMC 총 거래량 중 개별 거래소·풀로 확인되지 않은 부분은 하나의 '기타' 묶음으로 표시됩니다. \
-                 묶음을 거래소 하나로 세면 집중도가 부풀려지므로 HHI·스프레드·Box Plot에서는 빼고 계산합니다.",
+                "CMC total volume not attributable to an identified exchange or pool is shown as an aggregate residual bucket. \
+                 Counting a residual bucket as one venue would inflate HHI, so it is excluded from HHI, spread, and Box Plot math.",
             );
         });
 
-        card_frame().show(&mut cols[1], |ui| {
+        let pal1 = palette(&cols[1]);
+        card_frame_in(&cols[1]).show(&mut cols[1], |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(KPI_CARD_MIN_HEIGHT);
             let sp_col = if selected.spread.spread_bps > 80.0 {
-                ACCENT_CRIMSON
+                pal1.accent_crimson
             } else if selected.spread.spread_bps > 35.0 {
-                ACCENT_AMBER
+                pal1.accent_amber
             } else {
-                ACCENT_EMERALD
+                pal1.accent_emerald
             };
             accent_bar(ui, sp_col);
-            ui.label(
-                RichText::new("거래소 간 최대 가격 괴리 (Max - Min)")
-                    .size(11.5_f32)
-                    .strong()
-                    .color(TEXT_SECONDARY),
-            );
-            fitted_label(
-                ui,
-                &format!(
-                    "{:.3}%  ({:.1} bps)",
-                    selected.spread.max_min_spread_pct, selected.spread.spread_bps
-                ),
-                19.5_f32,
-                11.0_f32,
-                true,
-                true,
-                sp_col,
-            );
-            let (rule_rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0_f32), Sense::hover());
-            ui.painter().line_segment(
-                [
-                    egui::pos2(rule_rect.left(), rule_rect.center().y),
-                    egui::pos2(rule_rect.right(), rule_rect.center().y),
-                ],
-                Stroke::new(1.0_f32, BORDER_HAIRLINE),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "거래량 가중 평균가(VWAP): {}",
-                    format_price(selected.spread.vwap)
-                ))
-                .size(11.5_f32)
-                .color(TEXT_PRIMARY),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "최저 {} ~ 최고 {}  (IQR 폭 {:.3}%)",
-                    format_price(selected.spread.min_price),
-                    format_price(selected.spread.max_price),
-                    selected.spread.iqr_spread_pct
-                ))
-                .size(10.5_f32)
-                .color(TEXT_MUTED),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "이상치 제외 스프레드 {:.1} bps (리스크 점수·스프레드 알림 기준)",
-                    selected.spread.robust_spread_bps
-                ))
-                .size(10.5_f32)
-                .color(TEXT_SECONDARY),
-            );
-        });
-
-        card_frame().show(&mut cols[2], |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(KPI_CARD_MIN_HEIGHT);
-            let r_col = risk_color(selected.risk_level);
-            accent_bar(ui, r_col);
-            let p = &selected.price_percentiles;
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("종합 리스크 & 가격 사분위수")
+                    RichText::new("Cross-Venue Spread & Execution Bridge")
                         .size(11.5_f32)
                         .strong()
-                        .color(TEXT_SECONDARY),
+                        .color(pal1.text_secondary),
                 );
-                status_pill(
-                    ui,
-                    &format!("이상치 풀 {}곳", p.outliers.len()),
-                    if p.outliers.is_empty() {
-                        ACCENT_EMERALD
-                    } else {
-                        ACCENT_CRIMSON
-                    },
-                );
+                if selected.delta.has_prior {
+                    delta_pill(ui, selected.delta.d_spread_bps, "bps", 1, true, 0.4);
+                }
             });
             fitted_label(
                 ui,
                 &format!(
-                    "리스크 {:.1}/100  ·  중앙값 {}",
+                    "{:.3}%  ({:.1} bps · Robust {:.1} bps)",
+                    selected.spread.max_min_spread_pct,
+                    selected.spread.spread_bps,
+                    selected.spread.robust_spread_bps
+                ),
+                18.0_f32,
+                10.8_f32,
+                true,
+                true,
+                sp_col,
+            );
+            render_spread_bridge_bar(ui, selected);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(basis) = selected.spread.dex_vs_cex_bps {
+                    let (b_txt, b_col) = if basis > 2.0 {
+                        (format!("DEX Prem {basis:+.1}bps"), pal1.accent_emerald)
+                    } else if basis < -2.0 {
+                        (format!("DEX Disc {basis:+.1}bps"), pal1.accent_crimson)
+                    } else {
+                        (format!("CEX·DEX Parity ({basis:+.1}bps)"), pal1.accent_slate)
+                    };
+                    status_pill(ui, &b_txt, b_col);
+                }
+                if let Some(peg_bps) = selected.spread.peg_dev_bps {
+                    let p_col = if peg_bps.abs() <= 8.0 {
+                        pal1.accent_emerald
+                    } else if peg_bps.abs() <= 25.0 {
+                        pal1.accent_amber
+                    } else {
+                        pal1.accent_crimson
+                    };
+                    status_pill(ui, &format!("$1 Peg {peg_bps:+.1}bps"), p_col);
+                }
+                ui.label(
+                    RichText::new(format!("VWAP {}", format_price(selected.spread.vwap)))
+                        .monospace()
+                        .size(10.5_f32)
+                        .color(pal1.text_secondary),
+                );
+            });
+        });
+
+        let pal2 = palette(&cols[2]);
+        card_frame_in(&cols[2]).show(&mut cols[2], |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(KPI_CARD_MIN_HEIGHT);
+            let r_col = risk_color_ui(ui, selected.risk_level);
+            accent_bar(ui, r_col);
+            let p = &selected.price_percentiles;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Composite Risk & Dispersion Trend")
+                        .size(11.5_f32)
+                        .strong()
+                        .color(pal2.text_secondary),
+                );
+                status_pill(
+                    ui,
+                    &format!("{} Outliers", p.outliers.len()),
+                    if p.outliers.is_empty() {
+                        pal2.accent_emerald
+                    } else {
+                        pal2.accent_crimson
+                    },
+                );
+                if selected.delta.has_prior {
+                    delta_pill(ui, selected.delta.d_risk_score, " pts", 1, true, 0.3);
+                }
+            });
+            fitted_label(
+                ui,
+                &format!(
+                    "Risk {:.1}/100  ·  Median {}",
                     selected.risk_score,
                     format_price(p.median)
                 ),
@@ -822,19 +1006,34 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
             ui.add(
                 ProgressBar::new((selected.risk_score / 100.0) as f32)
                     .fill(r_col)
-                    .desired_height(8.5_f32),
+                    .desired_height(8.0_f32),
             );
-            ui.label(
-                RichText::new(format!(
-                    "Q1 {} ~ Q3 {}  (P5~P95: {}~{})",
-                    format_price(p.q1),
-                    format_price(p.q3),
-                    format_price(p.p5),
-                    format_price(p.p95)
-                ))
-                .size(10.5_f32)
-                .color(TEXT_MUTED),
-            );
+            let hist_spreads: Vec<f64> = selected.history.iter().map(|h| h.spread_bps).collect();
+            ui.horizontal_wrapped(|ui| {
+                if hist_spreads.len() >= 2 {
+                    mini_sparkline(
+                        ui,
+                        &hist_spreads,
+                        None,
+                        Vec2::new(56.0_f32, 15.0_f32),
+                        &format!(
+                            "Spread (bps) trend across last {} snapshots",
+                            hist_spreads.len()
+                        ),
+                    );
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "Q1 {} ~ Q3 {} (P5~P95: {}~{})",
+                        format_price(p.q1),
+                        format_price(p.q3),
+                        format_price(p.p5),
+                        format_price(p.p95)
+                    ))
+                    .size(10.3_f32)
+                    .color(pal2.text_muted),
+                );
+            });
         });
     });
 }
@@ -881,16 +1080,17 @@ fn render_unified_comparison_card(
     plot_height: f32,
     actions: &mut LiquidityTabActions,
 ) {
+    let pal = palette(ui);
     let cur_idx = *selected_idx;
     let selected = &reports[cur_idx];
 
     let overlay_id = Id::new("liq_boxplot_show_exchange_swarm");
     let mut show_exchange_points: bool = ui.data(|d| d.get_temp(overlay_id)).unwrap_or(true);
 
-    card_frame().show(ui, |ui| {
-        accent_bar(ui, ACCENT_GOLD_METALLIC);
+    card_frame_in(ui).show(ui, |ui| {
+        accent_bar(ui, pal.accent_gold_metallic);
 
-        let usd_label = format!("{} USD 분포", selected.symbol);
+        let usd_label = format!("{} USD Dist.", selected.symbol);
         let mut view_changed = false;
         let mut toggle_full_width = false;
         let full_width_now = *full_width_chart;
@@ -900,10 +1100,10 @@ fn render_unified_comparison_card(
                 ui,
                 boxplot_mode,
                 &[
-                    (BoxPlotViewMode::AllAssetsDeviationBps, "괴리 Box+거래소"),
-                    (BoxPlotViewMode::MultiExchangeGroupedBps, "거래소별 괴리 비교"),
-                    (BoxPlotViewMode::MultiAssetShareStack, "점유율 스택 비교"),
-                    (BoxPlotViewMode::HhiVsSpreadMatrix, "HHI×스프레드 맵"),
+                    (BoxPlotViewMode::AllAssetsDeviationBps, "Basis Box+Venues"),
+                    (BoxPlotViewMode::MultiExchangeGroupedBps, "By-Venue Basis"),
+                    (BoxPlotViewMode::MultiAssetShareStack, "Share Stack"),
+                    (BoxPlotViewMode::HhiVsSpreadMatrix, "HHI×Spread Map"),
                     (BoxPlotViewMode::SelectedAssetUsdPrice, &usd_label),
                 ],
             ) {
@@ -911,9 +1111,9 @@ fn render_unified_comparison_card(
             }
         }, |ui| {
             let fw_label = if full_width_now {
-                "2단 분할 보기"
+                "Split 2-Column"
             } else {
-                "차트 전체폭 확대"
+                "Expand Full Width"
             };
             if ui
                 .small_button(fw_label)
@@ -927,9 +1127,9 @@ fn render_unified_comparison_card(
                 && ui
                     .checkbox(
                         &mut show_exchange_points,
-                        RichText::new("거래소 점 오버레이")
+                        RichText::new("Venue Swarm")
                             .size(10.8_f32)
-                            .color(TEXT_SECONDARY),
+                            .color(pal.text_secondary),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .changed()
@@ -950,13 +1150,13 @@ fn render_unified_comparison_card(
             ui.add_space(3.0_f32);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("비교 자산:")
+                    RichText::new("Compare:")
                         .size(10.8_f32)
                         .strong()
-                        .color(TEXT_MUTED),
+                        .color(pal.text_muted),
                 );
                 if ui
-                    .small_button("전체")
+                    .small_button("All")
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -967,7 +1167,7 @@ fn render_unified_comparison_card(
                     actions.view_prefs_changed = true;
                 }
                 if ui
-                    .small_button("RWA만")
+                    .small_button("RWA Only")
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -978,7 +1178,7 @@ fn render_unified_comparison_card(
                     actions.view_prefs_changed = true;
                 }
                 if ui
-                    .small_button("메이저·페그만")
+                    .small_button("Majors & Peg")
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -994,14 +1194,19 @@ fn render_unified_comparison_card(
                     ensure_room_in_row(ui, text_width(ui, &r.symbol, 11.5_f32) + 22.0_f32);
                     let chip = Frame::NONE
                         .fill(if on {
-                            Color32::from_rgba_unmultiplied(24, 90, 219, 28)
+                            Color32::from_rgba_unmultiplied(
+                                pal.accent_gold.r(),
+                                pal.accent_gold.g(),
+                                pal.accent_gold.b(),
+                                if pal.dark { 44 } else { 28 },
+                            )
                         } else {
-                            BG_CARD
+                            pal.bg_card
                         })
                         .stroke(if on {
-                            Stroke::new(1.2_f32, ACCENT_GOLD)
+                            Stroke::new(1.2_f32, pal.accent_gold)
                         } else {
-                            Stroke::new(1.0_f32, BORDER_SUBTLE)
+                            Stroke::new(1.0_f32, pal.border_subtle)
                         })
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::symmetric(7, 2))
@@ -1010,7 +1215,7 @@ fn render_unified_comparison_card(
                                 RichText::new(&r.symbol)
                                     .size(10.5_f32)
                                     .strong()
-                                    .color(if on { TEXT_GOLD_STRONG } else { TEXT_MUTED }),
+                                    .color(if on { pal.text_gold_strong } else { pal.text_muted }),
                             );
                         })
                         .response;
@@ -1082,10 +1287,11 @@ fn render_deviation_boxplot_with_venues(
     show_exchange_points: bool,
     plot_height: f32,
 ) {
+    let pal = palette(ui);
     ui.label(
-        RichText::new("사분위 박스 + 개별 거래소(Binance·Bybit·OKX·Kraken·DEX) 실시간 괴리율 오버레이 · 범례 클릭으로 거래소별 비교 가능")
+        RichText::new("Quartile box + live venue deviation overlay (Binance · Bybit · OKX · Kraken · DEX) · Click legend to toggle venues")
             .size(10.8_f32)
-            .color(TEXT_MUTED),
+            .color(pal.text_muted),
     );
 
     let mut boxes = Vec::with_capacity(filtered_idxs.len());
@@ -1106,12 +1312,12 @@ fn render_deviation_boxplot_with_venues(
         let dp = &r.deviation_bps_percentiles;
         let is_sel = rep_i == *selected_idx;
         let stroke_col = if is_sel {
-            ACCENT_GOLD
+            pal.accent_gold
         } else {
-            risk_color(r.risk_level)
+            risk_color_ui(ui, r.risk_level)
         };
         let fill_base = if is_sel {
-            ACCENT_GOLD_METALLIC
+            pal.accent_gold_metallic
         } else {
             stroke_col
         };
@@ -1134,7 +1340,7 @@ fn render_deviation_boxplot_with_venues(
                 ),
             )
             .name(format!(
-                "{} | HHI {:.0} | 스프레드 {:.1}bps",
+                "{} | HHI {:.0} | Spread {:.1}bps",
                 r.symbol, r.hhi.hhi_10000, r.spread.spread_bps
             ))
             .box_width(0.48)
@@ -1190,7 +1396,7 @@ fn render_deviation_boxplot_with_venues(
     let plot_resp = Plot::new("rwa_deviation_boxplot")
         .height(plot_height)
         .legend(Legend::default())
-        .y_axis_label("VWAP 대비 괴리 (bps)")
+        .y_axis_label("Deviation vs VWAP (bps)")
         .x_axis_formatter(move |mark, _range| {
             let slot = mark.value.round() as isize - 1;
             if (mark.value - mark.value.round()).abs() < 0.01
@@ -1212,9 +1418,9 @@ fn render_deviation_boxplot_with_venues(
                     da.total_cmp(&db)
                 })
             {
-                let tag = if best.is_outlier { " [이상치 풀]" } else { "" };
+                let tag = if best.is_outlier { " [Outlier Pool]" } else { "" };
                 return format!(
-                    "{} · {} ({}){}\n괴리: {:+.2} bps  |  체결가: {}\n24h 거래량: {} (점유 {:.1}%)",
+                    "{} · {} ({}){}\nDeviation: {:+.2} bps  |  Price: {}\n24h Volume: {} (Share {:.1}%)",
                     best.symbol,
                     best.exchange,
                     best.chain,
@@ -1226,28 +1432,28 @@ fn render_deviation_boxplot_with_venues(
                 );
             }
             if name.is_empty() {
-                format!("괴리: {:+.1} bps", pt.y)
+                format!("Deviation: {:+.1} bps", pt.y)
             } else {
-                format!("{name}\n괴리: {:+.1} bps", pt.y)
+                format!("{name}\nDeviation: {:+.1} bps", pt.y)
             }
         })
         .show(ui, |plot_ui| {
             plot_ui.hline(
                 HLine::new(0.0)
-                    .name("VWAP 기준 (0 bps)")
-                    .color(BORDER_STRONG)
+                    .name("VWAP Baseline (0 bps)")
+                    .color(pal.border_strong)
                     .style(LineStyle::Dashed { length: 5.0_f32 }),
             );
-            plot_ui.box_plot(BoxPlot::new(boxes).name("사분위 분포 (Q1~중앙~Q3)"));
+            plot_ui.box_plot(BoxPlot::new(boxes).name("Quartile IQR (Q1~Med~Q3)"));
 
             if show_exchange_points {
                 for (pts, label, col, shape) in [
-                    (binance_pts, "Binance", ACCENT_GOLD, MarkerShape::Circle),
-                    (bybit_pts, "Bybit", ACCENT_AMBER, MarkerShape::Square),
-                    (okx_pts, "OKX", ACCENT_CYAN, MarkerShape::Circle),
-                    (kraken_pts, "Kraken", ACCENT_EMERALD, MarkerShape::Up),
-                    (bitfinex_pts, "Bitfinex", ACCENT_ROSE, MarkerShape::Down),
-                    (dex_pts, "온체인 DEX 풀", ACCENT_VIOLET, MarkerShape::Diamond),
+                    (binance_pts, "Binance", pal.accent_gold, MarkerShape::Circle),
+                    (bybit_pts, "Bybit", pal.accent_amber, MarkerShape::Square),
+                    (okx_pts, "OKX", pal.accent_cyan, MarkerShape::Circle),
+                    (kraken_pts, "Kraken", pal.accent_emerald, MarkerShape::Up),
+                    (bitfinex_pts, "Bitfinex", pal.accent_rose, MarkerShape::Down),
+                    (dex_pts, "On-Chain DEX Pools", pal.accent_violet, MarkerShape::Diamond),
                 ] {
                     if !pts.is_empty() {
                         plot_ui.points(
@@ -1263,9 +1469,9 @@ fn render_deviation_boxplot_with_venues(
             if !outlier_pts.is_empty() {
                 plot_ui.points(
                     Points::new(outlier_pts)
-                        .name("이상치 마켓 (>1.5·IQR)")
+                        .name("Outlier Venues (>1.5·IQR)")
                         .radius(6.0_f32)
-                        .color(ACCENT_CRIMSON),
+                        .color(pal.accent_crimson),
                 );
             }
         });
@@ -1291,19 +1497,20 @@ fn render_multi_exchange_grouped_bps_chart(
     selected_idx: &mut usize,
     plot_height: f32,
 ) {
+    let pal = palette(ui);
     ui.label(
-        RichText::new("자산별로 주요 거래소(Binance·Bybit·OKX·Kraken·Bitfinex) 및 대표 DEX 풀의 프리미엄/디스카운트(bps)를 나란히 비교합니다")
+        RichText::new("Side-by-side premium/discount (bps vs VWAP) across major CEXs (Binance · Bybit · OKX · Kraken · Bitfinex) and top DEX pools")
             .size(10.8_f32)
-            .color(TEXT_MUTED),
+            .color(pal.text_muted),
     );
 
     let venues: [(&str, Color32, f64); 6] = [
-        ("Binance", ACCENT_GOLD, -0.30),
-        ("Bybit", ACCENT_AMBER, -0.18),
-        ("OKX", ACCENT_CYAN, -0.06),
-        ("Kraken", ACCENT_EMERALD, 0.06),
-        ("Bitfinex", ACCENT_ROSE, 0.18),
-        ("Top DEX", ACCENT_VIOLET, 0.30),
+        ("Binance", pal.accent_gold, -0.30),
+        ("Bybit", pal.accent_amber, -0.18),
+        ("OKX", pal.accent_cyan, -0.06),
+        ("Kraken", pal.accent_emerald, 0.06),
+        ("Bitfinex", pal.accent_rose, 0.18),
+        ("Top DEX", pal.accent_violet, 0.30),
     ];
 
     let mut labels = Vec::with_capacity(filtered_idxs.len());
@@ -1344,7 +1551,7 @@ fn render_multi_exchange_grouped_bps_chart(
     let plot_resp = Plot::new("multi_exchange_grouped_bps_plot")
         .height(plot_height)
         .legend(Legend::default())
-        .y_axis_label("VWAP 대비 괴리 (bps)")
+        .y_axis_label("Deviation vs VWAP (bps)")
         .x_axis_formatter(move |mark, _range| {
             let slot = mark.value.round() as isize - 1;
             if (mark.value - mark.value.round()).abs() < 0.01
@@ -1360,7 +1567,7 @@ fn render_multi_exchange_grouped_bps_chart(
             plot_ui.hline(
                 HLine::new(0.0)
                     .name("VWAP (0 bps)")
-                    .color(BORDER_STRONG)
+                    .color(pal.border_strong)
                     .style(LineStyle::Dashed { length: 5.0_f32 }),
             );
             for (v_idx, (v_name, v_col, _)) in venues.iter().enumerate() {
@@ -1392,10 +1599,11 @@ fn render_multi_asset_share_stack_chart(
     selected_idx: &mut usize,
     plot_height: f32,
 ) {
+    let pal = palette(ui);
     ui.label(
-        RichText::new("전체 비교 자산의 유동성 집중 구조(1위 CEX · 2~3위 CEX · 기타 CEX · 온체인 DEX 비중 %)를 한 차트에서 비교합니다")
+        RichText::new("Cross-asset liquidity share structure (Top 1 CEX · #2-#3 CEX · Residual CEX · On-Chain DEX %)")
             .size(10.8_f32)
-            .color(TEXT_MUTED),
+            .color(pal.text_muted),
     );
 
     let mut labels = Vec::with_capacity(filtered_idxs.len());
@@ -1429,7 +1637,7 @@ fn render_multi_asset_share_stack_chart(
             Bar::new(x, top1_cex)
                 .base_offset(base)
                 .width(0.52)
-                .fill(ACCENT_GOLD),
+                .fill(pal.accent_gold),
         );
         base += top1_cex;
 
@@ -1437,7 +1645,7 @@ fn render_multi_asset_share_stack_chart(
             Bar::new(x, top23_cex)
                 .base_offset(base)
                 .width(0.52)
-                .fill(ACCENT_CYAN),
+                .fill(pal.accent_cyan),
         );
         base += top23_cex;
 
@@ -1445,7 +1653,7 @@ fn render_multi_asset_share_stack_chart(
             Bar::new(x, rest_cex)
                 .base_offset(base)
                 .width(0.52)
-                .fill(ACCENT_EMERALD),
+                .fill(pal.accent_emerald),
         );
         base += rest_cex;
 
@@ -1453,7 +1661,7 @@ fn render_multi_asset_share_stack_chart(
             Bar::new(x, dex_pct)
                 .base_offset(base)
                 .width(0.52)
-                .fill(ACCENT_VIOLET),
+                .fill(pal.accent_violet),
         );
     }
 
@@ -1461,7 +1669,7 @@ fn render_multi_asset_share_stack_chart(
     let plot_resp = Plot::new("multi_asset_share_stack_plot")
         .height(plot_height)
         .legend(Legend::default())
-        .y_axis_label("점유율 합계 (100%)")
+        .y_axis_label("Volume Share (100%)")
         .x_axis_formatter(move |mark, _range| {
             let slot = mark.value.round() as isize - 1;
             if (mark.value - mark.value.round()).abs() < 0.01
@@ -1474,21 +1682,21 @@ fn render_multi_asset_share_stack_chart(
             }
         })
         .show(ui, |plot_ui| {
-            plot_ui.bar_chart(BarChart::new(top1_bars).name("1위 CEX 점유율 (%)").color(ACCENT_GOLD));
+            plot_ui.bar_chart(BarChart::new(top1_bars).name("Top 1 CEX Share (%)").color(pal.accent_gold));
             plot_ui.bar_chart(
                 BarChart::new(top23_bars)
-                    .name("2~3위 CEX 점유율 (%)")
-                    .color(ACCENT_CYAN),
+                    .name("#2~#3 CEX Share (%)")
+                    .color(pal.accent_cyan),
             );
             plot_ui.bar_chart(
                 BarChart::new(rest_cex_bars)
-                    .name("기타 글로벌 CEX (%)")
-                    .color(ACCENT_EMERALD),
+                    .name("Residual Global CEX (%)")
+                    .color(pal.accent_emerald),
             );
             plot_ui.bar_chart(
                 BarChart::new(dex_bars)
-                    .name("온체인 DEX 점유율 (%)")
-                    .color(ACCENT_VIOLET),
+                    .name("On-Chain DEX Share (%)")
+                    .color(pal.accent_violet),
             );
         });
 
@@ -1510,10 +1718,11 @@ fn render_hhi_vs_spread_matrix(
     selected_idx: &mut usize,
     plot_height: f32,
 ) {
+    let pal = palette(ui);
     ui.label(
-        RichText::new("X축: HHI 집중도(1,500 · 2,500 규제 경계) × Y축: 거래소 간 최대 스프레드(bps) · 점 클릭 시 자산 전환")
+        RichText::new("X-Axis: HHI Concentration (1,500 · 2,500 DOJ/FTC thresholds) × Y-Axis: Max Cross-Venue Spread (bps) · Click bubble to select")
             .size(10.8_f32)
-            .color(TEXT_MUTED),
+            .color(pal.text_muted),
     );
 
     #[derive(Clone)]
@@ -1547,8 +1756,8 @@ fn render_hhi_vs_spread_matrix(
     let plot_resp = Plot::new("hhi_vs_spread_risk_matrix")
         .height(plot_height)
         .legend(Legend::default())
-        .x_axis_label("HHI 유동성 집중도 (0 ~ 10,000)")
-        .y_axis_label("최대 가격 괴리 스프레드 (bps)")
+        .x_axis_label("HHI Liquidity Concentration (0 ~ 10,000)")
+        .y_axis_label("Max Cross-Venue Spread (bps)")
         .label_formatter(move |_name, pt| {
             if let Some(best) = bubbles_hover.iter().min_by(|a, b| {
                 let da = ((a.hhi - pt.x) / 300.0).hypot((a.spread_bps - pt.y) / 8.0);
@@ -1558,7 +1767,7 @@ fn render_hhi_vs_spread_matrix(
                 let dist = ((best.hhi - pt.x) / 300.0).hypot((best.spread_bps - pt.y) / 8.0);
                 if dist < 1.2 {
                     return format!(
-                        "{} (리스크 {:.1}/100)\nHHI 집중도: {:.0}  |  스프레드: {:.1} bps\n24h 총 거래량: {}",
+                        "{} (Risk {:.1}/100)\nHHI Concentration: {:.0}  |  Spread: {:.1} bps\n24h Total Volume: {}",
                         best.symbol,
                         best.risk_score,
                         best.hhi,
@@ -1567,40 +1776,40 @@ fn render_hhi_vs_spread_matrix(
                     );
                 }
             }
-            format!("HHI: {:.0}\n스프레드: {:.1} bps", pt.x, pt.y)
+            format!("HHI: {:.0}\nSpread: {:.1} bps", pt.x, pt.y)
         })
         .show(ui, |plot_ui| {
             plot_ui.vline(
                 VLine::new(1500.0)
-                    .name("분산 양호 경계 (HHI 1,500)")
-                    .color(ACCENT_EMERALD)
+                    .name("Competitive Limit (HHI 1,500)")
+                    .color(pal.accent_emerald)
                     .style(LineStyle::Dashed { length: 5.0_f32 }),
             );
             plot_ui.vline(
                 VLine::new(2500.0)
-                    .name("고집중 위험 경계 (HHI 2,500)")
-                    .color(ACCENT_CRIMSON)
+                    .name("High Concentration (HHI 2,500)")
+                    .color(pal.accent_crimson)
                     .style(LineStyle::Dashed { length: 5.0_f32 }),
             );
             plot_ui.hline(
                 HLine::new(45.0)
-                    .name("스프레드 주의선 (45 bps)")
-                    .color(ACCENT_AMBER)
+                    .name("Spread Watchline (45 bps)")
+                    .color(pal.accent_amber)
                     .style(LineStyle::Dotted { spacing: 4.5_f32 }),
             );
 
             for b in &bubbles {
                 let is_sel = b.rep_idx == *selected_idx;
                 let col = if is_sel {
-                    ACCENT_GOLD
+                    pal.accent_gold
                 } else {
-                    risk_color(b.risk_level)
+                    risk_color_pal(pal, b.risk_level)
                 };
                 let radius = ((b.vol_usd.max(1e5).log10() - 4.5) * 1.6).clamp(5.5, 13.0) as f32;
                 plot_ui.points(
                     Points::new(vec![[b.hhi, b.spread_bps]])
                         .name(&b.symbol)
-                        .radius(if is_sel { radius + 2.0 } else { radius })
+                        .radius(if is_sel { radius + 2.0_f32 } else { radius })
                         .color(col),
                 );
                 plot_ui.text(Text::new(
@@ -1609,9 +1818,9 @@ fn render_hhi_vs_spread_matrix(
                         .size(10.8_f32)
                         .strong()
                         .color(if is_sel {
-                            TEXT_GOLD_STRONG
+                            pal.text_gold_strong
                         } else {
-                            TEXT_PRIMARY
+                            pal.text_primary
                         }),
                 ));
             }
@@ -1636,16 +1845,17 @@ fn render_single_asset_usd_venue_comparison(
     selected: &AssetLiquidityReport,
     plot_height: f32,
 ) {
-    ui.horizontal(|ui| {
+    let pal = palette(ui);
+    ui.horizontal_wrapped(|ui| {
         status_pill(
             ui,
             &format!("VWAP {}", format_price(selected.spread.vwap)),
-            ACCENT_CYAN,
+            pal.accent_cyan,
         );
         ui.label(
-            RichText::new("사분위 박스(X=0)와 개별 거래소·DEX 풀의 실시간 USD 체결가를 한 차트에서 비교합니다")
+            RichText::new("Quartile box (X=0) alongside live USD execution prices across individual CEXs and DEX pools")
                 .size(11.0_f32)
-                .color(TEXT_MUTED),
+                .color(pal.text_muted),
         );
     });
 
@@ -1654,11 +1864,11 @@ fn render_single_asset_usd_venue_comparison(
         0.0,
         BoxSpread::new(pp.whisker_low, pp.q1, pp.median, pp.q3, pp.whisker_high),
     )
-    .name(format!("{} 전체 사분위 IQR", selected.symbol))
+    .name(format!("{} Full IQR", selected.symbol))
     .box_width(0.45)
     .whisker_width(0.28)
     .fill(Color32::from_rgba_unmultiplied(56, 128, 246, 88))
-    .stroke(Stroke::new(2.2_f32, ACCENT_GOLD));
+    .stroke(Stroke::new(2.2_f32, pal.accent_gold));
 
     let rows: Vec<_> = selected
         .market_rows
@@ -1666,7 +1876,7 @@ fn render_single_asset_usd_venue_comparison(
         .filter(|r| !r.aggregate)
         .take(10)
         .collect();
-    let mut x_labels = vec!["전체 IQR".to_string()];
+    let mut x_labels = vec!["Full IQR".to_string()];
     for r in &rows {
         x_labels.push(abbreviate_venue_label(&r.exchange, 11));
     }
@@ -1675,7 +1885,7 @@ fn render_single_asset_usd_venue_comparison(
     Plot::new("single_asset_usd_boxplot")
         .height(plot_height)
         .legend(Legend::default())
-        .y_axis_label("체결가 (USD)")
+        .y_axis_label("Price (USD)")
         .x_axis_formatter(move |mark, _range| {
             let idx = mark.value.round() as isize;
             if (mark.value - mark.value.round()).abs() < 0.01
@@ -1691,17 +1901,17 @@ fn render_single_asset_usd_venue_comparison(
             plot_ui.hline(
                 HLine::new(selected.spread.vwap)
                     .name(format!("VWAP ({})", format_price(selected.spread.vwap)))
-                    .color(ACCENT_CYAN)
+                    .color(pal.accent_cyan)
                     .style(LineStyle::Dashed { length: 5.0_f32 }),
             );
-            plot_ui.box_plot(BoxPlot::new(vec![elem]).name("USD 가격 IQR"));
+            plot_ui.box_plot(BoxPlot::new(vec![elem]).name("USD Price IQR"));
 
             for (i, r) in rows.iter().enumerate() {
                 let x = (i + 1) as f64;
                 let col = match r.market_type {
-                    MarketType::Cex => ACCENT_GOLD,
-                    MarketType::Dex => ACCENT_VIOLET,
-                    MarketType::RwaPrimary => ACCENT_EMERALD,
+                    MarketType::Cex => pal.accent_gold,
+                    MarketType::Dex => pal.accent_violet,
+                    MarketType::RwaPrimary => pal.accent_emerald,
                 };
                 plot_ui.points(
                     Points::new(vec![[x, r.price_usd]])
@@ -1719,25 +1929,26 @@ fn render_single_asset_usd_venue_comparison(
 }
 
 fn render_share_barchart_card(ui: &mut Ui, selected: &AssetLiquidityReport, plot_height: f32) {
-    card_frame().show(ui, |ui| {
-        accent_bar(ui, ACCENT_GOLD_METALLIC);
-        ui.horizontal(|ui| {
+    let pal = palette(ui);
+    card_frame_in(ui).show(ui, |ui| {
+        accent_bar(ui, pal.accent_gold_metallic);
+        ui.horizontal_wrapped(|ui| {
             section_heading(
                 ui,
-                &format!("{} 거래소·풀별 점유율 (%)", selected.symbol),
-                ACCENT_CYAN,
+                &format!("{} Venue & Pool Volume Share (%)", selected.symbol),
+                pal.accent_cyan,
             );
-            status_pill(ui, "CEX", ACCENT_CYAN);
-            status_pill(ui, "DEX", ACCENT_VIOLET);
-            status_pill(ui, "RWA", ACCENT_EMERALD);
+            status_pill(ui, "CEX", pal.accent_cyan);
+            status_pill(ui, "DEX", pal.accent_violet);
+            status_pill(ui, "RWA", pal.accent_emerald);
         });
         ui.label(
             RichText::new(format!(
-                "식별된 거래소·풀만 표시합니다 (총 거래량의 {:.0}%). 나머지는 개별 거래소를 알 수 없는 합산 추정치입니다.",
+                "Shows identified venues only ({:.0}% of total volume). Remainder is an unattributed aggregate estimate.",
                 selected.hhi.coverage_pct
             ))
             .size(11.0_f32)
-            .color(TEXT_MUTED),
+            .color(pal.text_muted),
         );
         ui.add_space(4.0_f32);
 
@@ -1753,16 +1964,16 @@ fn render_share_barchart_card(ui: &mut Ui, selected: &AssetLiquidityReport, plot
         for (i, row) in top_rows.iter().enumerate() {
             let x = (i + 1) as f64;
             let color = match row.market_type {
-                MarketType::Cex => ACCENT_CYAN,
-                MarketType::Dex => ACCENT_VIOLET,
-                MarketType::RwaPrimary => ACCENT_EMERALD,
+                MarketType::Cex => pal.accent_cyan,
+                MarketType::Dex => pal.accent_violet,
+                MarketType::RwaPrimary => pal.accent_emerald,
             };
             bars.push(
                 Bar::new(x, row.share_pct)
                     .width(0.55)
                     .fill(color)
                     .name(format!(
-                        "{} ({}) · 점유 {:.1}% · HHI기여 {:.0}",
+                        "{} ({}) · Share {:.1}% · HHI +{:.0}",
                         row.exchange, row.chain, row.share_pct, row.hhi_contrib_10000
                     )),
             );
@@ -1773,7 +1984,7 @@ fn render_share_barchart_card(ui: &mut Ui, selected: &AssetLiquidityReport, plot
         Plot::new("venue_share_barchart")
             .height(plot_height)
             .legend(Legend::default())
-            .y_axis_label("점유율 (%)")
+            .y_axis_label("Share (%)")
             .x_axis_formatter(move |mark, _range| {
                 let idx = mark.value.round() as isize - 1;
                 if (mark.value - mark.value.round()).abs() < 0.01
@@ -1786,7 +1997,7 @@ fn render_share_barchart_card(ui: &mut Ui, selected: &AssetLiquidityReport, plot
                 }
             })
             .show(ui, |plot_ui| {
-                plot_ui.bar_chart(BarChart::new(bars).name("거래소별 점유율 (%)"));
+                plot_ui.bar_chart(BarChart::new(bars).name("Venue Share (%)"));
             });
     });
 }
@@ -1797,6 +2008,7 @@ fn render_venue_breakdown_table(
     sort_state: &mut LiquiditySortState,
     table_h: f32,
 ) {
+    let pal = palette(ui);
     let mut order: Vec<usize> = (0..selected.market_rows.len()).collect();
     order.sort_by(|&a, &b| {
         let ra = &selected.market_rows[a];
@@ -1819,21 +2031,21 @@ fn render_venue_breakdown_table(
     let lo_fence = dp.q1 - 1.5 * dp.iqr;
     let hi_fence = dp.q3 + 1.5 * dp.iqr;
 
-    card_frame().show(ui, |ui| {
-        accent_bar(ui, ACCENT_GOLD_METALLIC);
-        ui.horizontal(|ui| {
+    card_frame_in(ui).show(ui, |ui| {
+        accent_bar(ui, pal.accent_gold_metallic);
+        ui.horizontal_wrapped(|ui| {
             section_heading(
                 ui,
                 &format!(
-                    "{} 실시간 거래소·체인별 상세 마켓 페어 ({}곳)",
+                    "{} Live Cross-Venue & Chain Market Pairs ({} venues)",
                     selected.symbol, selected.market_count
                 ),
-                ACCENT_GOLD,
+                pal.accent_gold,
             );
             ui.label(
-                RichText::new("헤더 클릭으로 정렬 · 사분위 이탈(>1.5·IQR) 풀은 이상치 배지 표시")
+                RichText::new("Click headers to sort · Venues outside 1.5·IQR are flagged as outliers")
                     .size(11.0_f32)
-                    .color(TEXT_MUTED),
+                    .color(pal.text_muted),
             );
         });
         ui.add_space(4.0_f32);
@@ -1858,7 +2070,7 @@ fn render_venue_breakdown_table(
                         header.col(|ui| {
                             if sortable_header(
                                 ui,
-                                "거래소 / DEX 풀",
+                                "Exchange / DEX Pool",
                                 sort_state.venue_col == VenueSortCol::Exchange,
                                 sort_state.venue_desc,
                             ) {
@@ -1867,24 +2079,24 @@ fn render_venue_breakdown_table(
                         });
                         header.col(|ui| {
                             ui.label(
-                                RichText::new("유형 · 체인")
+                                RichText::new("Type · Chain")
                                     .size(11.5_f32)
                                     .strong()
-                                    .color(TEXT_SECONDARY),
+                                    .color(pal.text_secondary),
                             );
                         });
                         header.col(|ui| {
                             ui.label(
-                                RichText::new("마켓 페어")
+                                RichText::new("Market Pair")
                                     .size(11.5_f32)
                                     .strong()
-                                    .color(TEXT_SECONDARY),
+                                    .color(pal.text_secondary),
                             );
                         });
                         header.col(|ui| {
                             if sortable_header(
                                 ui,
-                                "체결가",
+                                "Last Price",
                                 sort_state.venue_col == VenueSortCol::Price,
                                 sort_state.venue_desc,
                             ) {
@@ -1894,7 +2106,7 @@ fn render_venue_breakdown_table(
                         header.col(|ui| {
                             if sortable_header(
                                 ui,
-                                "VWAP 괴리",
+                                "VWAP Dev",
                                 sort_state.venue_col == VenueSortCol::VwapDev,
                                 sort_state.venue_desc,
                             ) {
@@ -1904,7 +2116,7 @@ fn render_venue_breakdown_table(
                         header.col(|ui| {
                             if sortable_header(
                                 ui,
-                                "24h 거래량",
+                                "24h Volume",
                                 sort_state.venue_col == VenueSortCol::Volume,
                                 sort_state.venue_desc,
                             ) {
@@ -1914,7 +2126,7 @@ fn render_venue_breakdown_table(
                         header.col(|ui| {
                             if sortable_header(
                                 ui,
-                                "점유율",
+                                "Share",
                                 sort_state.venue_col == VenueSortCol::Share,
                                 sort_state.venue_desc,
                             ) {
@@ -1933,24 +2145,24 @@ fn render_venue_breakdown_table(
                                 r.col(|ui| {
                                     if row.aggregate {
                                         ui.label(
-                                            RichText::new(format!("{} · 합산 추정", row.exchange))
+                                            RichText::new(format!("{} · Aggregate Est.", row.exchange))
                                                 .italics()
-                                                .color(TEXT_MUTED),
+                                                .color(pal.text_muted),
                                         )
                                         .on_hover_text(
-                                            "개별 거래소로 확인되지 않은 거래량 묶음입니다. 가격은 CMC 기준가이며 HHI·스프레드 계산에서 제외됩니다.",
+                                            "Residual volume not attributed to an identified venue. Uses CMC reference price and is excluded from HHI and spread math.",
                                         );
                                     } else {
                                         ui.label(
-                                            RichText::new(&row.exchange).strong().color(TEXT_PRIMARY),
+                                            RichText::new(&row.exchange).strong().color(pal.text_primary),
                                         );
                                     }
                                 });
                                 r.col(|ui| {
                                     let t_col = match row.market_type {
-                                        MarketType::Cex => ACCENT_CYAN,
-                                        MarketType::Dex => ACCENT_VIOLET,
-                                        MarketType::RwaPrimary => ACCENT_EMERALD,
+                                        MarketType::Cex => pal.accent_cyan,
+                                        MarketType::Dex => pal.accent_violet,
+                                        MarketType::RwaPrimary => pal.accent_emerald,
                                     };
                                     ui.horizontal(|ui| {
                                         ui.label(
@@ -1962,7 +2174,7 @@ fn render_venue_breakdown_table(
                                         ui.label(
                                             RichText::new(&row.chain)
                                                 .size(11.0_f32)
-                                                .color(TEXT_SECONDARY),
+                                                .color(pal.text_secondary),
                                         );
                                     });
                                 });
@@ -1971,7 +2183,7 @@ fn render_venue_breakdown_table(
                                         RichText::new(&row.pair)
                                             .monospace()
                                             .size(11.0_f32)
-                                            .color(TEXT_SECONDARY),
+                                            .color(pal.text_secondary),
                                     );
                                 });
                                 r.col(|ui| {
@@ -1983,11 +2195,15 @@ fn render_venue_breakdown_table(
                                 });
                                 r.col(|ui| {
                                     let dev_col = if is_outlier {
-                                        ACCENT_CRIMSON
+                                        pal.accent_crimson
                                     } else if row.vwap_dev_bps.abs() > 25.0 {
-                                        ACCENT_AMBER
+                                        pal.accent_amber
+                                    } else if row.vwap_dev_bps > 4.0 {
+                                        pal.accent_emerald
+                                    } else if row.vwap_dev_bps < -4.0 {
+                                        pal.accent_rose
                                     } else {
-                                        ACCENT_EMERALD
+                                        pal.accent_slate
                                     };
                                     ui.horizontal(|ui| {
                                         ui.label(
@@ -1997,7 +2213,7 @@ fn render_venue_breakdown_table(
                                                 .color(dev_col),
                                         );
                                         if is_outlier {
-                                            status_pill(ui, "이상치", ACCENT_CRIMSON);
+                                            status_pill(ui, "Outlier", pal.accent_crimson);
                                         }
                                     });
                                 });
@@ -2012,7 +2228,7 @@ fn render_venue_breakdown_table(
                                     ui.horizontal(|ui| {
                                         ui.add(
                                             ProgressBar::new((row.share_pct / 100.0) as f32)
-                                                .fill(ACCENT_GOLD_METALLIC)
+                                                .fill(pal.accent_gold_metallic)
                                                 .desired_width(54.0_f32)
                                                 .desired_height(7.5_f32),
                                         );
@@ -2030,28 +2246,39 @@ fn render_venue_breakdown_table(
     });
 }
 
-fn grade_color(g: ConcentrationGrade) -> Color32 {
+fn grade_color_ui(ui: &Ui, g: ConcentrationGrade) -> Color32 {
+    let pal = palette(ui);
     match g {
-        ConcentrationGrade::Competitive => ACCENT_EMERALD,
-        ConcentrationGrade::Moderate => ACCENT_AMBER,
-        ConcentrationGrade::HighlyConcentrated => ACCENT_CRIMSON,
+        ConcentrationGrade::Competitive => pal.accent_emerald,
+        ConcentrationGrade::Moderate => pal.accent_amber,
+        ConcentrationGrade::HighlyConcentrated => pal.accent_crimson,
     }
 }
 
-fn risk_color(r: RiskLevel) -> Color32 {
+fn risk_color_pal(pal: crate::ui::theme::ThemePalette, r: RiskLevel) -> Color32 {
     match r {
-        RiskLevel::Low => ACCENT_EMERALD,
-        RiskLevel::Medium => ACCENT_AMBER,
-        RiskLevel::High => Color32::from_rgb(206, 74, 14),
-        RiskLevel::Critical => ACCENT_CRIMSON,
+        RiskLevel::Low => pal.accent_emerald,
+        RiskLevel::Medium => pal.accent_amber,
+        RiskLevel::High => {
+            if pal.dark {
+                Color32::from_rgb(250, 122, 54)
+            } else {
+                Color32::from_rgb(206, 74, 14)
+            }
+        }
+        RiskLevel::Critical => pal.accent_crimson,
     }
+}
+
+fn risk_color_ui(ui: &Ui, r: RiskLevel) -> Color32 {
+    risk_color_pal(palette(ui), r)
 }
 
 fn short_risk(r: RiskLevel) -> &'static str {
     match r {
-        RiskLevel::Low => "안정",
-        RiskLevel::Medium => "주의",
-        RiskLevel::High => "경고",
-        RiskLevel::Critical => "위험",
+        RiskLevel::Low => "Low",
+        RiskLevel::Medium => "Watch",
+        RiskLevel::High => "High",
+        RiskLevel::Critical => "Crit",
     }
 }

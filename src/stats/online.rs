@@ -156,10 +156,14 @@ impl WelfordStats {
             let max_dev = clip_sigma.max(1.5) * sd;
             self.clip_streak = next_clip_streak(self.clip_streak, value - prior_mean, max_dev);
             if self.clip_streak.unsigned_abs() as usize >= REGIME_SHIFT_STREAK {
-                let reseed: Vec<f64> = self.recent_raw.iter().copied().collect();
+                let mut reseed = [0.0_f64; REGIME_SHIFT_STREAK];
+                let n = self.recent_raw.len().min(REGIME_SHIFT_STREAK);
+                for (dst, &src) in reseed[..n].iter_mut().zip(self.recent_raw.iter()) {
+                    *dst = src;
+                }
                 let cap = self.memory_cap;
                 *self = Self::with_memory_cap(cap);
-                for v in reseed {
+                for &v in &reseed[..n] {
                     self.update(v);
                 }
                 return raw_z;
@@ -358,7 +362,13 @@ impl RollingStats {
         let mut abs_devs: Vec<f64> = sorted.iter().map(|&x| (x - med).abs()).collect();
         abs_devs.sort_by(|a, b| a.total_cmp(b));
         let mad = median_of_sorted(&abs_devs);
-        let robust_sigma = 1.4826 * mad;
+        let mut robust_sigma = 1.4826 * mad;
+        if robust_sigma <= 1e-12 && !abs_devs.is_empty() {
+            // When >=50% of rolling ticks are tied (quiet RWA / 1-tick oscillation), MAD is 0
+            // even though dispersion is non-zero; fall back to Gaussian-consistent AAD around median.
+            let aad = abs_devs.iter().sum::<f64>() / abs_devs.len() as f64;
+            robust_sigma = 1.253314 * aad;
+        }
         if robust_sigma > 1e-12 {
             (value - med) / robust_sigma
         } else {
@@ -417,6 +427,184 @@ pub struct TickMetricPoint {
     /// Upstream sample instant (ms since epoch) used for interval normalization and gap checks.
     #[serde(default)]
     pub sample_epoch_ms: Option<i64>,
+    #[serde(default)]
+    pub welford_price_mean: f64,
+    #[serde(default)]
+    pub welford_price_std: f64,
+    #[serde(default)]
+    pub rolling_price_mean: f64,
+    #[serde(default)]
+    pub rolling_price_std: f64,
+    #[serde(default)]
+    pub robust_vol_z: f64,
+    #[serde(default)]
+    pub robust_price_z: f64,
+    #[serde(default)]
+    pub log_return_bps: f64,
+    #[serde(default)]
+    pub gap_reset: bool,
+}
+
+impl TickMetricPoint {
+    pub fn dominant_robust_z(&self) -> f64 {
+        if self.robust_price_z.abs() >= self.robust_vol_z.abs() {
+            self.robust_price_z
+        } else {
+            self.robust_vol_z
+        }
+    }
+}
+
+/// Directional regime classification across price-return and volume-change channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignalRegime {
+    Warmup,
+    Calm,
+    WatchUp,
+    WatchDown,
+    WatchVolume,
+    BreakoutSurge,
+    PriceJumpUp,
+    CapitulationDump,
+    PriceDropDown,
+    VolumeBurst,
+    VolumeDryUp,
+}
+
+impl SignalRegime {
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Warmup => "Warmup",
+            Self::Calm => "Calm",
+            Self::WatchUp => "▲Watch",
+            Self::WatchDown => "▼Watch",
+            Self::WatchVolume => "◆Vol Watch",
+            Self::BreakoutSurge => "▲▲Breakout",
+            Self::PriceJumpUp => "▲Surge",
+            Self::CapitulationDump => "▼▼Selloff",
+            Self::PriceDropDown => "▼Drop",
+            Self::VolumeBurst => "◆Vol Spike",
+            Self::VolumeDryUp => "◆Vol Drop",
+        }
+    }
+
+    pub fn is_breach(self) -> bool {
+        matches!(
+            self,
+            Self::BreakoutSurge
+                | Self::PriceJumpUp
+                | Self::CapitulationDump
+                | Self::PriceDropDown
+                | Self::VolumeBurst
+                | Self::VolumeDryUp
+        )
+    }
+}
+
+/// Cross-sectional market summary across all tracked assets.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MarketBreadthSummary {
+    pub total: usize,
+    pub warmed_up: usize,
+    pub advancing: usize,
+    pub flat: usize,
+    pub declining: usize,
+    pub active_anomalies: usize,
+    pub bullish_anomalies: usize,
+    pub bearish_anomalies: usize,
+    pub volume_anomalies: usize,
+    pub avg_price_z: f64,
+    pub avg_vol_z: f64,
+    pub vol_weighted_change_1h: f64,
+}
+
+impl MarketBreadthSummary {
+    pub fn compute(trackers: &[AssetAnomalyTracker], z_threshold: f64) -> Self {
+        if trackers.is_empty() {
+            return Self::default();
+        }
+        let mut s = Self {
+            total: trackers.len(),
+            ..Self::default()
+        };
+        let mut sum_pz = 0.0;
+        let mut sum_vz = 0.0;
+        let mut sum_vol = 0.0;
+        let mut weighted_1h = 0.0;
+
+        for tr in trackers {
+            let move_ref = if tr.latest_change_1h.abs() > 1e-6 {
+                tr.latest_change_1h
+            } else if tr.latest_log_return_bps.abs() > 0.1 {
+                tr.latest_log_return_bps / 100.0
+            } else {
+                tr.latest_change_24h
+            };
+            if move_ref > 0.08 {
+                s.advancing += 1;
+            } else if move_ref < -0.08 {
+                s.declining += 1;
+            } else {
+                s.flat += 1;
+            }
+
+            if tr.latest_volume.is_finite() && tr.latest_volume > 0.0 {
+                sum_vol += tr.latest_volume;
+                weighted_1h += tr.latest_volume * tr.latest_change_1h;
+            }
+
+            if tr.volume_welford.count() >= WARMUP_MIN_SAMPLES {
+                s.warmed_up += 1;
+                sum_pz += tr.dominant_price_z();
+                sum_vz += tr.dominant_volume_z();
+            }
+
+            let regime = tr.signal_regime(z_threshold);
+            if regime.is_breach() {
+                s.active_anomalies += 1;
+                match regime {
+                    SignalRegime::BreakoutSurge | SignalRegime::PriceJumpUp => {
+                        s.bullish_anomalies += 1;
+                    }
+                    SignalRegime::CapitulationDump | SignalRegime::PriceDropDown => {
+                        s.bearish_anomalies += 1;
+                    }
+                    _ => {
+                        s.volume_anomalies += 1;
+                    }
+                }
+            }
+        }
+
+        if s.warmed_up > 0 {
+            s.avg_price_z = sum_pz / s.warmed_up as f64;
+            s.avg_vol_z = sum_vz / s.warmed_up as f64;
+        }
+        if sum_vol > 0.0 {
+            s.vol_weighted_change_1h = weighted_1h / sum_vol;
+        }
+        s
+    }
+
+    pub fn regime_label(&self) -> &'static str {
+        if self.warmed_up == 0 {
+            "Warming Up Baselines"
+        } else if self.bearish_anomalies >= 2 || (self.avg_price_z < -1.1 && self.declining > self.advancing) {
+            "Sell Pressure · Capitulation Watch"
+        } else if self.bullish_anomalies >= 2 || (self.avg_price_z > 1.1 && self.advancing > self.declining) {
+            "Broad Buying Inflow (Risk-On)"
+        } else if self.volume_anomalies >= 1 || self.avg_vol_z > 1.0 {
+            "Volume Surge · Expanding Volatility"
+        } else if self.active_anomalies >= 1 {
+            "Idiosyncratic Anomaly Tape"
+        } else if self.advancing > self.declining * 2 {
+            "Mild Bullish Tilt"
+        } else if self.declining > self.advancing * 2 {
+            "Mild Bearish Tilt"
+        } else {
+            "Balanced · Range-Bound"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,12 +620,12 @@ impl DominantChannel {
         matches!(self, Self::WelfordPrice | Self::RollingPrice)
     }
 
-    pub fn label_ko(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::WelfordVolume => "누적 거래량 변화 Z",
-            Self::RollingVolume => "최근 거래량 변화 Z",
-            Self::WelfordPrice => "누적 수익률 Z",
-            Self::RollingPrice => "최근 수익률 Z",
+            Self::WelfordVolume => "Cumul. Vol Change Z",
+            Self::RollingVolume => "Rolling Vol Change Z",
+            Self::WelfordPrice => "Cumul. Return Z",
+            Self::RollingPrice => "Rolling Return Z",
         }
     }
 }
@@ -588,6 +776,13 @@ impl AssetAnomalyTracker {
             self.stats_version = TRACKER_STATS_VERSION;
         }
         self.apply_memory_caps();
+        if self
+            .plot_history
+            .iter()
+            .any(|p| p.rolling_price_mean == 0.0 && p.price_usd > 0.0)
+        {
+            self.set_rolling_window(self.volume_rolling.window_size());
+        }
     }
 
     pub fn mark_seen(&mut self, now_epoch_secs: i64) {
@@ -628,20 +823,26 @@ impl AssetAnomalyTracker {
                 prev_ms = pt.sample_epoch_ms;
             }
 
+            let mut cur_rob_v = 0.0;
             let rv_z = match prev_v {
                 Some(pv) if !step.gap && pv > 0.0 && pt.volume_24h_usd > 0.0 => {
                     let d = (pt.volume_24h_usd / pv).ln() * step.scale;
-                    last_rob_v = log_vol_r.mad_zscore(d, warmup);
+                    cur_rob_v = log_vol_r.mad_zscore(d, warmup);
+                    last_rob_v = cur_rob_v;
                     log_vol_r.update_winsorized_and_zscore(d, warmup, WINSORIZE_CLIP_SIGMA)
                 }
                 _ => 0.0,
             };
             prev_v = Some(pt.volume_24h_usd);
 
+            let mut cur_rob_p = 0.0;
+            let mut cur_raw_bps = 0.0;
             let rp_z = match prev_p {
                 Some(pp) if !step.gap && pp > 1e-12 && pt.price_usd > 1e-12 => {
-                    let ret_bps = (pt.price_usd / pp).ln() * 10_000.0 * step.scale;
-                    last_rob_p = ret_r.mad_zscore(ret_bps, ret_warmup);
+                    cur_raw_bps = (pt.price_usd / pp).ln() * 10_000.0;
+                    let ret_bps = cur_raw_bps * step.scale;
+                    cur_rob_p = ret_r.mad_zscore(ret_bps, ret_warmup);
+                    last_rob_p = cur_rob_p;
                     ret_r.update_winsorized_and_zscore(ret_bps, ret_warmup, WINSORIZE_CLIP_SIGMA)
                 }
                 _ => 0.0,
@@ -650,8 +851,17 @@ impl AssetAnomalyTracker {
 
             pt.rolling_vol_mean = vol_usd_r.mean();
             pt.rolling_vol_std = vol_usd_r.std_dev();
+            pt.rolling_price_mean = price_usd_r.mean();
+            pt.rolling_price_std = price_usd_r.std_dev();
+            if pt.welford_price_mean == 0.0 {
+                pt.welford_price_mean = pt.rolling_price_mean;
+            }
             pt.rolling_vol_z = rv_z;
             pt.rolling_price_z = rp_z;
+            pt.robust_vol_z = cur_rob_v;
+            pt.robust_price_z = cur_rob_p;
+            pt.log_return_bps = cur_raw_bps;
+            pt.gap_reset = step.gap;
             pt.max_abs_z = pt
                 .welford_vol_z
                 .abs()
@@ -724,6 +934,48 @@ impl AssetAnomalyTracker {
             self.latest_rolling_price_z
         } else {
             self.latest_welford_price_z
+        }
+    }
+
+    pub fn dominant_robust_z(&self) -> f64 {
+        if self.latest_robust_price_z.abs() >= self.latest_robust_vol_z.abs() {
+            self.latest_robust_price_z
+        } else {
+            self.latest_robust_vol_z
+        }
+    }
+
+    /// Classifies the current tick into a directional price/volume regime.
+    pub fn signal_regime(&self, z_threshold: f64) -> SignalRegime {
+        if self.volume_welford.count() < WARMUP_MIN_SAMPLES {
+            return SignalRegime::Warmup;
+        }
+        let pz = self.dominant_price_z();
+        let vz = self.dominant_volume_z();
+        let p_breach = pz.abs() >= z_threshold;
+        let v_breach = vz.abs() >= z_threshold;
+
+        match (p_breach, v_breach) {
+            (true, true) if pz >= 0.0 => SignalRegime::BreakoutSurge,
+            (true, true) => SignalRegime::CapitulationDump,
+            (true, false) if pz >= 0.0 => SignalRegime::PriceJumpUp,
+            (true, false) => SignalRegime::PriceDropDown,
+            (false, true) if vz >= 0.0 => SignalRegime::VolumeBurst,
+            (false, true) => SignalRegime::VolumeDryUp,
+            (false, false) => {
+                let watch = z_threshold * 0.72;
+                if pz.abs() >= watch {
+                    if pz >= 0.0 {
+                        SignalRegime::WatchUp
+                    } else {
+                        SignalRegime::WatchDown
+                    }
+                } else if vz.abs() >= watch {
+                    SignalRegime::WatchVolume
+                } else {
+                    SignalRegime::Calm
+                }
+            }
         }
     }
 
@@ -908,6 +1160,14 @@ impl AssetAnomalyTracker {
             rolling_price_z,
             max_abs_z,
             sample_epoch_ms: sample_ms,
+            welford_price_mean: self.price_welford.mean(),
+            welford_price_std: self.price_welford.std_dev(),
+            rolling_price_mean: self.price_rolling.mean(),
+            rolling_price_std: self.price_rolling.std_dev(),
+            robust_vol_z,
+            robust_price_z,
+            log_return_bps: log_ret_bps,
+            gap_reset: step.gap,
         };
 
         self.plot_history.push_back(point.clone());
@@ -1250,5 +1510,28 @@ mod tests {
         assert_eq!(old.log_vol_welford.memory_cap(), LONG_MEMORY_SAMPLES);
         assert!(old.prev_price.is_none());
         assert_eq!(old.volume_welford.count(), 12, "USD-level chart bands are kept");
+    }
+
+    #[test]
+    fn test_signal_regime_and_market_breadth_and_mad_point_series() {
+        let mut btc = AssetAnomalyTracker::new("BTC".into(), "Bitcoin".into(), "CMC Spot".into(), 12);
+        let mut eth = AssetAnomalyTracker::new("ETH".into(), "Ethereum".into(), "CMC Spot".into(), 12);
+        for i in 0..10 {
+            btc.ingest(i, minute_ts(i), jitter_price(i), 40e9 * (1.0 + (i % 3) as f64 * 0.002), 2.5);
+            eth.ingest(i, minute_ts(i), 3_200.0 * (1.0 + (i % 2) as f64 * 0.0005), 18e9, 2.5);
+        }
+        assert_eq!(btc.signal_regime(2.5), SignalRegime::Calm);
+        let surge_pt = btc.ingest(11, minute_ts(11), 96_000.0 * 1.032, 68e9, 2.5);
+        assert_eq!(btc.signal_regime(2.5), SignalRegime::BreakoutSurge);
+        assert!(surge_pt.rolling_price_mean > 0.0);
+        assert!(surge_pt.robust_price_z > 2.5);
+        btc.latest_change_1h = 3.2;
+        eth.latest_change_1h = -0.4;
+
+        let breadth = MarketBreadthSummary::compute(&[btc, eth], 2.5);
+        assert_eq!(breadth.total, 2);
+        assert_eq!(breadth.advancing, 1);
+        assert_eq!(breadth.declining, 1);
+        assert_eq!(breadth.bullish_anomalies, 1);
     }
 }

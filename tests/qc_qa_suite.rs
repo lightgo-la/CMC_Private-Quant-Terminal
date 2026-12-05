@@ -414,7 +414,7 @@ fn qa_01_streaming_anomaly_mcp_pipeline_500_scenarios() {
                     rolling_price_z: pt.rolling_price_z,
                     max_abs_z: pt.max_abs_z,
                     volume_vs_mean_ratio: tick.volume_24h_usd / prior_mean.max(1.0),
-                    trigger_reason: "거래량 비정상 급변".into(),
+                    trigger_reason: "Abnormal volume surge".into(),
                 });
             }
         }
@@ -512,7 +512,7 @@ async fn qa_03_mcp_http_and_jsonrpc_bridge_95_scenarios() {
             rolling_price_z: 2.4,
             max_abs_z: 4.12,
             volume_vs_mean_ratio: 1.62,
-            trigger_reason: "거래량 비정상 급변".into(),
+            trigger_reason: "Abnormal volume surge".into(),
         }],
         liquidity_reports: reports,
         ..Default::default()

@@ -13,29 +13,29 @@ use crate::mcp::{
     build_mcp_anomaly_payload, run_local_mcp_bridge, BridgeBindState, McpSharedState,
 };
 use crate::stats::liquidity::{analyze_asset_liquidity, AssetLiquidityReport, RiskLevel};
-use crate::stats::online::{prune_stale_trackers, AssetAnomalyTracker};
+use crate::stats::online::{prune_stale_trackers, AssetAnomalyTracker, MarketBreadthSummary};
 use crate::storage::{DbWriteCommand, PersistenceWorker, SecretVault, WarmStartBundle};
 use crate::ui::anomaly_tab::{
-    compute_visible_watchlist_indices, render_anomaly_tab, AnomalyChartView, AnomalyViewContext,
-    MultiZMetric, WatchlistFilter, WatchlistSortState,
+    compute_visible_watchlist_indices, render_anomaly_tab, tracker_comparison_key,
+    AnomalyChartView, AnomalyViewContext, MultiZMetric, WatchlistFilter, WatchlistSortState,
 };
 use crate::ui::liquidity_tab::{
     render_liquidity_tab, BoxPlotViewMode, LiquiditySortState, LiquidityViewContext,
 };
 use crate::ui::mcp_settings_tab::{render_mcp_settings_tab, HubViewContext};
 use crate::ui::theme::{
-    accent_bar, card_frame, gold_action_button, live_dot, nav_item, paint_brand_crest,
-    render_floating_toast, status_pill, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON,
-    ACCENT_DISCORD, ACCENT_EMERALD, ACCENT_GOLD, ACCENT_GOLD_METALLIC, ACCENT_TELEGRAM,
-    ACCENT_VIOLET, ACCENT_WHATSAPP, BG_CANVAS, BG_CARD, BG_HEADER_BAR, BG_PANEL, BORDER_SUBTLE,
-    TEXT_GOLD_STRONG, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    accent_bar, apply_terminal_theme, card_frame_in, gold_action_button, live_dot, nav_item,
+    paint_brand_crest, palette, palette_ctx, palette_for, render_floating_toast, status_pill,
+    TerminalTheme, ToastKind, ToastNotice, ACCENT_DISCORD, ACCENT_TELEGRAM, ACCENT_WHATSAPP,
 };
 use crate::ui::{format_price, format_usd_compact};
 use chrono::Utc;
-use egui::{CornerRadius, CursorIcon, Frame, Key, Margin, ProgressBar, RichText, Sense, Stroke};
+use egui::{
+    Color32, CornerRadius, CursorIcon, Frame, Key, Margin, ProgressBar, RichText, Sense, Stroke,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{mpsc, Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
@@ -58,9 +58,9 @@ impl ActiveTab {
 
     fn title(self) -> &'static str {
         match self {
-            Self::AnomalyDetection => "실시간 CMC 이상치 감시 · 다중 비교 워크스페이스",
-            Self::LiquidityBoxPlot => "실시간 멀티거래소 유동성 · 다차원 비교 Box Plot",
-            Self::McpSettings => "멀티채널 알림 허브 & 로컬 MCP 센터",
+            Self::AnomalyDetection => "Live CMC Anomaly & Multi-Comparison Studio",
+            Self::LiquidityBoxPlot => "Cross-Venue Liquidity & Dispersion Box Plot",
+            Self::McpSettings => "Multichannel Alert Hub & Local MCP Center",
         }
     }
 }
@@ -69,6 +69,7 @@ impl ActiveTab {
 #[serde(default)]
 struct TerminalSettings {
     active_tab: ActiveTab,
+    theme: TerminalTheme,
     z_threshold: f64,
     rolling_window: usize,
     /// User floor for the anomaly tick poll (the credit budget may only lengthen it).
@@ -91,6 +92,7 @@ impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
             active_tab: ActiveTab::AnomalyDetection,
+            theme: TerminalTheme::default(),
             z_threshold: 2.5,
             rolling_window: 20,
             poll_interval_secs: credit_budget::DEFAULT_TICK_INTERVAL_SECS as f32,
@@ -145,11 +147,14 @@ pub struct CmcQuantApp {
     sqlite_db_label: String,
     request_epoch: u64,
     active_tab: ActiveTab,
+    theme: TerminalTheme,
+    applied_theme: Option<TerminalTheme>,
     api_key: String,
     focus_api_key_next_frame: bool,
     key_info: Option<CmcKeyInfo>,
     last_key_info_fetch: Option<Instant>,
     last_latency_ms: Option<u128>,
+    last_data_received_at: Option<Instant>,
     partial_feed_notice: Option<String>,
     polling_enabled: bool,
     poll_interval_secs: f32,
@@ -176,6 +181,7 @@ pub struct CmcQuantApp {
     trackers: Vec<AssetAnomalyTracker>,
     selected_tracker_idx: usize,
     anomalies: VecDeque<AnomalyEvent>,
+    tick_flashes: HashMap<String, (Instant, i8)>,
     cached_mcp_json: String,
     show_anomaly_alert_drawer: bool,
 
@@ -229,7 +235,7 @@ impl CmcQuantApp {
         }
         if dotenv_file_has_key("CMC_API_KEY") && SecretVault::vault_has("cmc_api_key") {
             startup_notice = Some(
-                "CMC 키가 Windows 자격 증명에 저장돼 있습니다. 프로젝트 폴더 .env의 CMC_API_KEY 줄(평문, OneDrive 동기화 대상)은 지워도 됩니다."
+                "CMC key is saved in Windows Credential Manager. You may delete the plaintext CMC_API_KEY line from .env (synced via OneDrive)."
                     .to_string(),
             );
         }
@@ -296,11 +302,14 @@ impl CmcQuantApp {
             sqlite_db_label,
             request_epoch: 1,
             active_tab: saved.active_tab,
+            theme: saved.theme,
+            applied_theme: None,
             api_key,
             focus_api_key_next_frame: false,
             key_info: None,
             last_key_info_fetch: None,
             last_latency_ms: None,
+            last_data_received_at: None,
             partial_feed_notice: None,
             polling_enabled: true,
             poll_interval_secs: poll_interval,
@@ -326,6 +335,7 @@ impl CmcQuantApp {
             trackers,
             selected_tracker_idx: 0,
             anomalies,
+            tick_flashes: HashMap::new(),
             cached_mcp_json: initial_json,
             show_anomaly_alert_drawer: false,
             liquidity_reports,
@@ -350,12 +360,12 @@ impl CmcQuantApp {
             mcp_bind_state_cache: BridgeBindState::Starting,
             status_message: if has_key {
                 if warm_started {
-                    format!("CMC Live 웜스타트 복원 (#{restored_tick_counter})")
+                    format!("CMC Live warm-start restored (#{restored_tick_counter})")
                 } else {
-                    "CMC Live 실시간 연결 중...".into()
+                    "Connecting to CMC Live...".into()
                 }
             } else {
-                "CMC API Key 등록 필요".into()
+                "CMC API key required".into()
             },
             toast: startup_notice.map(|m| ToastNotice::new(m, ToastKind::Info)),
         };
@@ -401,6 +411,7 @@ impl CmcQuantApp {
         }
         let settings = TerminalSettings {
             active_tab: self.active_tab,
+            theme: self.theme,
             z_threshold: self.z_threshold,
             rolling_window: self.rolling_window,
             poll_interval_secs: self.poll_interval_secs,
@@ -458,7 +469,7 @@ impl CmcQuantApp {
             if notify_if_unconfigured {
                 self.active_tab = ActiveTab::McpSettings;
                 self.toast = Some(ToastNotice::new(
-                    "활성화된 알림 채널이 없습니다. '03 알림 · MCP 센터'에서 토큰/웹훅을 설정해 주세요.",
+                    "No active alert channels. Configure tokens/webhooks in '03 Alerts · MCP Hub'.",
                     ToastKind::Info,
                 ));
             }
@@ -499,34 +510,34 @@ impl CmcQuantApp {
             category: AlertCategory::Anomaly,
             symbol: tr.symbol.clone(),
             title: format!(
-                "[CMC 실시간 이상치 브리핑] {} ({} {:+.2}σ)",
+                "[CMC Live Anomaly Briefing] {} ({} {:+.2}σ)",
                 tr.symbol,
-                dom_chan.label_ko(),
+                dom_chan.label(),
                 dom_z
             ),
             headline: format!(
-                "{} ({}) 실시간 Z-Score 및 거래량 요약입니다.",
+                "Real-time Z-score and volume briefing for {} ({}).",
                 tr.symbol, tr.source
             ),
             fields: vec![
-                ("현재 체결가".into(), format_price(tr.latest_price)),
+                ("Last Price".into(), format_price(tr.latest_price)),
                 (
-                    "24h 거래량".into(),
+                    "24h Volume".into(),
                     format!(
-                        "{} (평균 대비 {:.2}x)",
+                        "{} ({:.2}x vs mean)",
                         format_usd_compact(tr.latest_volume),
                         vol_ratio
                     ),
                 ),
                 (
-                    "로그거래량 Z".into(),
+                    "Log-Volume Z".into(),
                     format!(
                         "Welford {:+.2}σ / Rolling {:+.2}σ",
                         tr.latest_welford_vol_z, tr.latest_rolling_vol_z
                     ),
                 ),
                 (
-                    "로그수익률 Z".into(),
+                    "Log-Return Z".into(),
                     format!(
                         "Welford {:+.2}σ / Rolling {:+.2}σ ({:+.1} bps)",
                         tr.latest_welford_price_z,
@@ -553,38 +564,40 @@ impl CmcQuantApp {
         };
         let top_venue = rep
             .market_rows
-            .first()
+            .iter()
+            .find(|r| !r.aggregate)
+            .or_else(|| rep.market_rows.first())
             .map(|r| format!("{} ({:.1}%)", r.exchange, r.share_pct))
             .unwrap_or_else(|| "-".into());
         let payload = AlertPayload {
             category: AlertCategory::LiquidityBoxPlot,
             symbol: rep.symbol.clone(),
             title: format!(
-                "[CMC 실시간 유동성·Box Plot 브리핑] {} ({})",
+                "[CMC Live Liquidity Briefing] {} ({})",
                 rep.symbol,
-                rep.risk_level.label_ko()
+                rep.risk_level.label()
             ),
             headline: format!(
-                "{} ({}개 마켓) HHI 집중도 및 거래소 괴리율 리포트입니다.",
+                "Cross-venue HHI concentration and dispersion report for {} ({} venues).",
                 rep.name, rep.market_count
             ),
             fields: vec![
-                ("VWAP 평균가".into(), format_price(rep.spread.vwap)),
+                ("VWAP Price".into(), format_price(rep.spread.vwap)),
                 (
-                    "최대 스프레드".into(),
+                    "Max Spread".into(),
                     format!(
                         "{:.3}% ({:.1} bps)",
                         rep.spread.max_min_spread_pct, rep.spread.spread_bps
                     ),
                 ),
                 (
-                    "HHI 집중도".into(),
-                    format!("{:.0}점 · 1위 {}", rep.hhi.hhi_10000, top_venue),
+                    "HHI Concentration".into(),
+                    format!("{:.0} pts · Top {}", rep.hhi.hhi_10000, top_venue),
                 ),
                 (
-                    "이상치 거래소".into(),
+                    "Outlier Venues".into(),
                     format!(
-                        "{}곳 (리스크 {:.1}/100)",
+                        "{} (Risk {:.1}/100)",
                         rep.deviation_bps_percentiles.outliers.len(),
                         rep.risk_score
                     ),
@@ -624,7 +637,7 @@ impl CmcQuantApp {
 
         if !is_configured {
             self.toast = Some(ToastNotice::new(
-                format!("{} 채널의 토큰 또는 웹훅 정보를 먼저 입력해 주세요.", ch.label()),
+                format!("Enter credentials or webhook URL for {} first.", ch.label()),
                 ToastKind::Error,
             ));
             return;
@@ -676,7 +689,7 @@ impl CmcQuantApp {
         if !self.has_api_key() {
             self.focus_api_key_next_frame = true;
             self.toast = Some(ToastNotice::new(
-                "유효한 CMC Pro API Key를 먼저 입력해 주세요.",
+                "Please enter a valid CMC Pro API key first.",
                 ToastKind::Error,
             ));
             return;
@@ -692,7 +705,7 @@ impl CmcQuantApp {
         self.trigger_tick_poll();
         self.trigger_rwa_refresh(false);
         self.toast = Some(ToastNotice::new(
-            "CMC API 키를 OS 암호화 금고에 저장하고 실시간 스트림을 연결했습니다.",
+            "Saved CMC API key to OS Credential Vault and connected live stream.",
             ToastKind::Info,
         ));
     }
@@ -732,6 +745,7 @@ impl CmcQuantApp {
             }
 
             any_ingested = true;
+            let prev_price = self.trackers[tracker_idx].prev_price;
             self.trackers[tracker_idx].latest_change_24h = tick.percent_change_24h;
             self.trackers[tracker_idx].latest_change_1h = tick.percent_change_1h;
             let prior_mean_vol = self.trackers[tracker_idx].volume_welford.mean();
@@ -745,6 +759,13 @@ impl CmcQuantApp {
                 tick.volume_24h_usd,
                 self.z_threshold,
             );
+            if let Some(pp) = prev_price {
+                if (tick.price_usd - pp).abs() > 1e-12 {
+                    let dir = if tick.price_usd > pp { 1_i8 } else { -1_i8 };
+                    let ckey = tracker_comparison_key(&self.trackers[tracker_idx]);
+                    self.tick_flashes.insert(ckey, (Instant::now(), dir));
+                }
+            }
 
             if point.max_abs_z >= self.z_threshold {
                 let vol_ratio = if prior_mean_vol > 1.0 {
@@ -758,10 +779,10 @@ impl CmcQuantApp {
                     || point.rolling_price_z.abs() >= self.z_threshold;
 
                 let reason = match (vol_breach, price_breach) {
-                    (true, true) => "거래량·수익률 동시 급변 (Volume & Return Z 초과)",
-                    (true, false) => "거래량 비정상 급변 (Log-Volume Z 초과)",
-                    (false, true) => "수익률 변동성 이상치 (Log-Return Z 초과)",
-                    (false, false) => "통계적 이상치 임계 돌파",
+                    (true, true) => "Simultaneous volume & return spike (Vol & Return Z breach)",
+                    (true, false) => "Abnormal volume surge (Log-Volume Z breach)",
+                    (false, true) => "Return volatility anomaly (Log-Return Z breach)",
+                    (false, false) => "Statistical anomaly threshold breach",
                 };
 
                 let event = AnomalyEvent {
@@ -833,6 +854,9 @@ impl CmcQuantApp {
 
         if any_ingested {
             self.tick_counter = next_tick_no;
+            self.last_data_received_at = Some(Instant::now());
+            self.tick_flashes
+                .retain(|_, (t, _)| t.elapsed() < Duration::from_secs(5));
         }
         if any_ingested || pruned > 0 {
             self.db_worker
@@ -882,10 +906,19 @@ impl CmcQuantApp {
         snapshots: Vec<AssetMarketsSnapshot>,
         evaluate_alerts: bool,
     ) {
-        self.liquidity_reports = snapshots
+        let prev_reports = std::mem::take(&mut self.liquidity_reports);
+        let mut next_reports: Vec<AssetLiquidityReport> = snapshots
             .into_iter()
             .map(|s| analyze_asset_liquidity(s.symbol, s.name, s.category, &s.quotes))
             .collect();
+        for rep in &mut next_reports {
+            let prev = prev_reports.iter().find(|r| r.symbol == rep.symbol);
+            rep.record_delta_from(prev);
+        }
+        self.liquidity_reports = next_reports;
+        if !self.liquidity_reports.is_empty() {
+            self.last_data_received_at = Some(Instant::now());
+        }
 
         self.db_worker
             .send(DbWriteCommand::SaveLiquidity(self.liquidity_reports.clone()));
@@ -938,7 +971,7 @@ impl CmcQuantApp {
             return;
         }
         self.in_flight_ticks = true;
-        self.status_message = "CMC 실시간 수신 중...".into();
+        self.status_message = "Fetching CMC live feed...".into();
         let epoch = self.request_epoch;
         let client = CmcApiClient::with_client(self.http_client.clone(), self.api_key.clone());
         let tx = self.tx.clone();
@@ -955,7 +988,7 @@ impl CmcQuantApp {
                 self.active_tab = ActiveTab::McpSettings;
                 self.focus_api_key_next_frame = true;
                 self.toast = Some(ToastNotice::new(
-                    "CMC API Key를 먼저 등록해 주세요.",
+                    "Please configure your CMC API key first.",
                     ToastKind::Info,
                 ));
             }
@@ -1018,7 +1051,7 @@ impl CmcQuantApp {
                             let count = ticks.len();
                             self.ingest_ticks(ticks, true);
                             self.status_message = format!(
-                                "CMC Live {count}종목 · #{} ({}ms)",
+                                "CMC Live {count} assets · #{} ({}ms)",
                                 self.tick_counter, diag.elapsed_ms
                             );
                             self.fetch_key_info(false);
@@ -1054,7 +1087,7 @@ impl CmcQuantApp {
                             let pools: usize = snaps.iter().map(|s| s.quotes.len()).sum();
                             self.update_liquidity_reports(snaps, true);
                             self.status_message = format!(
-                                "유동성 {count}개 자산 · {pools}개 거래소·풀 ({}ms · {} cr)",
+                                "Liquidity {count} assets · {pools} venues ({}ms · {} cr)",
                                 diag.elapsed_ms, diag.credits_used
                             );
                             self.fetch_key_info(false);
@@ -1084,7 +1117,7 @@ impl CmcQuantApp {
                     let ch_names: Vec<&str> = records.iter().map(|r| r.channel.label()).collect();
                     if ok_cnt == total {
                         self.toast = Some(ToastNotice::new(
-                            format!("알림 발송 완료 ({}): {ok_cnt}건 성공", ch_names.join("·")),
+                            format!("Alert delivered ({}): {ok_cnt} sent", ch_names.join("·")),
                             ToastKind::Success,
                         ));
                     } else {
@@ -1094,7 +1127,7 @@ impl CmcQuantApp {
                             .map(|r| format!("{}: {}", r.channel.label(), r.detail))
                             .unwrap_or_default();
                         self.toast = Some(ToastNotice::new(
-                            format!("알림 일부 실패 ({ok_cnt}/{total} 성공) — {first_err}"),
+                            format!("Partial alert failure ({ok_cnt}/{total} sent) — {first_err}"),
                             ToastKind::Error,
                         ));
                     }
@@ -1161,6 +1194,14 @@ impl CmcQuantApp {
                     ActiveTab::LiquidityBoxPlot => self.trigger_rwa_refresh(true),
                     _ => self.trigger_tick_poll(),
                 }
+            }
+            if i.key_pressed(Key::T) {
+                self.theme.toggle();
+                settings_changed = true;
+                self.toast = Some(ToastNotice::new(
+                    format!("Switched theme: {}", self.theme.label()),
+                    ToastKind::Info,
+                ));
             }
             if i.key_pressed(Key::ArrowDown) {
                 match self.active_tab {
@@ -1236,6 +1277,7 @@ impl CmcQuantApp {
     fn render_left_sidebar(&mut self, ctx: &egui::Context) -> bool {
         let mut settings_dirty = false;
         let sidebar_interval = self.budget_plan().tick_interval_secs;
+        let pal_outer = palette_ctx(ctx);
 
         let active_anomalies = self
             .trackers
@@ -1254,17 +1296,18 @@ impl CmcQuantApp {
             .exact_width(240.0_f32)
             .frame(
                 egui::Frame::NONE
-                    .fill(BG_PANEL)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(pal_outer.bg_panel)
+                    .stroke(Stroke::new(1.0_f32, pal_outer.border_subtle))
                     .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ctx, |ui| {
+                let pal = palette(ui);
                 let crest_status = if self.in_flight_ticks || self.in_flight_rwa {
-                    ACCENT_GOLD
+                    pal.accent_gold
                 } else if has_key {
-                    ACCENT_EMERALD
+                    pal.accent_emerald
                 } else {
-                    ACCENT_AMBER
+                    pal.accent_amber
                 };
                 ui.horizontal(|ui| {
                     paint_brand_crest(ui, crest_status);
@@ -1273,37 +1316,37 @@ impl CmcQuantApp {
                             RichText::new("CMC Private")
                                 .strong()
                                 .size(14.8_f32)
-                                .color(TEXT_PRIMARY),
+                                .color(pal.text_primary),
                         );
                         ui.label(
                             RichText::new("Quant Terminal")
                                 .strong()
                                 .size(12.2_f32)
-                                .color(TEXT_GOLD_STRONG),
+                                .color(pal.text_gold_strong),
                         );
                     });
                 });
                 ui.add_space(7.0_f32);
-                accent_bar(ui, ACCENT_GOLD_METALLIC);
+                accent_bar(ui, pal.accent_gold_metallic);
                 ui.add_space(8.0_f32);
 
                 ui.label(
-                    RichText::new("워크스페이스")
+                    RichText::new("WORKSPACES")
                         .size(10.5_f32)
                         .strong()
-                        .color(TEXT_MUTED),
+                        .color(pal.text_muted),
                 );
                 ui.add_space(4.0_f32);
 
-                let anom_badge = (active_anomalies > 0).then(|| format!("{active_anomalies}건"));
+                let anom_badge = (active_anomalies > 0).then(|| format!("{active_anomalies}"));
                 if nav_item(
                     ui,
                     self.active_tab == ActiveTab::AnomalyDetection,
                     "01",
-                    "실시간 이상치 탐지",
-                    "다중 종목 비교 & 4채널 Z",
+                    "Live Anomaly Studio",
+                    "Multi-Compare & 4-Ch Z",
                     anom_badge.as_deref(),
-                    ACCENT_CRIMSON,
+                    pal.accent_crimson,
                 ) {
                     self.active_tab = ActiveTab::AnomalyDetection;
                     settings_dirty = true;
@@ -1311,15 +1354,15 @@ impl CmcQuantApp {
 
                 ui.add_space(5.0_f32);
                 let risk_badge =
-                    (high_risk_assets > 0).then(|| format!("주의 {high_risk_assets}"));
+                    (high_risk_assets > 0).then(|| format!("Risk {high_risk_assets}"));
                 if nav_item(
                     ui,
                     self.active_tab == ActiveTab::LiquidityBoxPlot,
                     "02",
-                    "유동성 · Box Plot",
-                    "거래소 비교 · HHI · 괴리율",
+                    "Liquidity · Box Plot",
+                    "Venues · HHI · Basis",
                     risk_badge.as_deref(),
-                    ACCENT_AMBER,
+                    pal.accent_amber,
                 ) {
                     self.active_tab = ActiveTab::LiquidityBoxPlot;
                     settings_dirty = true;
@@ -1328,7 +1371,7 @@ impl CmcQuantApp {
                 ui.add_space(5.0_f32);
                 let ready_ch = self.alert_channels.ready_count();
                 let hub_badge = if ready_ch > 0 {
-                    Some(format!("{ready_ch}채널"))
+                    Some(format!("{ready_ch} Ch"))
                 } else if !self.anomalies.is_empty() {
                     Some(format!("{}", self.anomalies.len()))
                 } else {
@@ -1338,13 +1381,13 @@ impl CmcQuantApp {
                     ui,
                     self.active_tab == ActiveTab::McpSettings,
                     "03",
-                    "알림 · MCP 센터",
-                    "TG · DC · WA & API 설정",
+                    "Alerts · MCP Hub",
+                    "TG · DC · WA & API Config",
                     hub_badge.as_deref(),
                     if ready_ch > 0 {
-                        ACCENT_EMERALD
+                        pal.accent_emerald
                     } else {
-                        ACCENT_GOLD
+                        pal.accent_gold
                     },
                 ) {
                     self.active_tab = ActiveTab::McpSettings;
@@ -1353,45 +1396,45 @@ impl CmcQuantApp {
 
                 ui.add_space(12.0_f32);
 
-                card_frame().show(ui, |ui| {
+                card_frame_in(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
                         live_dot(
                             ui,
                             if has_key && self.polling_enabled {
-                                ACCENT_EMERALD
+                                pal.accent_emerald
                             } else {
-                                ACCENT_AMBER
+                                pal.accent_amber
                             },
                         );
                         ui.label(
                             RichText::new(if has_key {
-                                "실시간 CMC LIVE 전용"
+                                "CMC LIVE ONLY"
                             } else {
-                                "CMC API Key 필요"
+                                "CMC API Key Needed"
                             })
                             .size(11.5_f32)
                             .strong()
                             .color(if has_key {
-                                TEXT_GOLD_STRONG
+                                pal.text_gold_strong
                             } else {
-                                ACCENT_AMBER
+                                pal.accent_amber
                             }),
                         );
                     });
                     ui.add_space(5.0_f32);
 
                     if !has_key {
-                        if gold_action_button(ui, "API Key 입력하러 가기", true) {
+                        if gold_action_button(ui, "Configure API Key", true) {
                             self.active_tab = ActiveTab::McpSettings;
                             self.focus_api_key_next_frame = true;
                             settings_dirty = true;
                         }
                     } else {
                         let btn_label = if self.polling_enabled {
-                            "스트림 일시정지 (Space)"
+                            "Pause Stream (Space)"
                         } else {
-                            "스트림 재개 (Space)"
+                            "Resume Stream (Space)"
                         };
                         if ui
                             .add_sized([ui.available_width(), 28.0_f32], egui::Button::new(btn_label))
@@ -1403,8 +1446,8 @@ impl CmcQuantApp {
                         ui.add_space(4.0_f32);
 
                         let refresh_label = match self.active_tab {
-                            ActiveTab::LiquidityBoxPlot => "유동성 지금 갱신 (R)",
-                            _ => "이상치 지금 갱신 (R)",
+                            ActiveTab::LiquidityBoxPlot => "Refresh Liquidity (R)",
+                            _ => "Refresh Anomalies (R)",
                         };
                         if ui
                             .add_sized(
@@ -1423,25 +1466,41 @@ impl CmcQuantApp {
                     ui.add_space(5.0_f32);
                     ui.label(
                         RichText::new(format!(
-                            "주기 {:.0}초 · {}",
+                            "Every {:.0}s · {}",
                             sidebar_interval, self.status_message
                         ))
                         .size(10.5_f32)
-                        .color(TEXT_SECONDARY),
+                        .color(pal.text_secondary),
                     );
                 });
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("단축키: 1/2/3 · Space · R · ↑↓")
+                        RichText::new("Keys: 1/2/3 · Space · R · T · ↑↓")
                             .monospace()
                             .size(10.0_f32)
-                            .color(TEXT_MUTED),
+                            .color(pal.text_muted),
                     );
-                    ui.add_space(6.0_f32);
+                    ui.add_space(5.0_f32);
+
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 26.0_f32],
+                            egui::Button::new(self.theme.toggle_button_label()),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(
+                            "Toggle Ice-Azure Light ↔ Deep Sapphire Dark theme (Shortcut: T)",
+                        )
+                        .clicked()
+                    {
+                        self.theme.toggle();
+                        settings_dirty = true;
+                    }
+                    ui.add_space(5.0_f32);
 
                     if let Some(info) = &self.key_info {
-                        card_frame().show(ui, |ui| {
+                        card_frame_in(ui).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             let rem_frac = if info.credit_limit_monthly > 0 {
                                 (info.credits_left_month as f32 / info.credit_limit_monthly as f32)
@@ -1451,16 +1510,16 @@ impl CmcQuantApp {
                             };
                             ui.label(
                                 RichText::new(format!(
-                                    "월간 크레딧 {}/{}",
+                                    "Monthly Credits {}/{}",
                                     info.credits_left_month, info.credit_limit_monthly
                                 ))
                                 .size(10.5_f32)
                                 .strong()
-                                .color(TEXT_SECONDARY),
+                                .color(pal.text_secondary),
                             );
                             ui.add(
                                 ProgressBar::new(rem_frac)
-                                    .fill(ACCENT_GOLD_METALLIC)
+                                    .fill(pal.accent_gold_metallic)
                                     .desired_height(6.0_f32),
                             );
                         });
@@ -1471,26 +1530,28 @@ impl CmcQuantApp {
         settings_dirty
     }
 
-    fn render_top_header_bar(&mut self, ctx: &egui::Context) -> bool {
+    fn render_top_header_bar(&mut self, ctx: &egui::Context, plan: &BudgetPlan) -> bool {
         let mut open_hub = false;
         let has_key = self.has_api_key();
+        let pal_outer = palette_ctx(ctx);
 
         egui::TopBottomPanel::top("workspace_telemetry_ribbon")
             .exact_height(44.0_f32)
             .frame(
                 Frame::NONE
-                    .fill(BG_HEADER_BAR)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .fill(pal_outer.bg_header_bar)
+                    .stroke(Stroke::new(1.0_f32, pal_outer.border_subtle))
                     .inner_margin(Margin::symmetric(18, 8)),
             )
             .show(ctx, |ui| {
+                let pal = palette(ui);
                 ui.horizontal(|ui| {
-                    status_pill(ui, self.active_tab.step_code(), ACCENT_GOLD);
+                    status_pill(ui, self.active_tab.step_code(), pal.accent_gold);
                     ui.label(
                         RichText::new(self.active_tab.title())
                             .strong()
                             .size(14.5_f32)
-                            .color(TEXT_PRIMARY),
+                            .color(pal.text_primary),
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1499,49 +1560,59 @@ impl CmcQuantApp {
                                 .monospace()
                                 .size(11.5_f32)
                                 .strong()
-                                .color(TEXT_SECONDARY),
+                                .color(pal.text_secondary),
                         );
                         ui.separator();
 
                         let (mcp_txt, mcp_col) = match &self.mcp_bind_state_cache {
                             BridgeBindState::Listening => {
-                                (format!("MCP :{MCP_PORT}"), ACCENT_EMERALD)
+                                (format!("MCP :{MCP_PORT}"), pal.accent_emerald)
                             }
-                            BridgeBindState::Starting => ("MCP 준비".into(), ACCENT_GOLD),
-                            BridgeBindState::Failed(_) => ("MCP 포트충돌".into(), ACCENT_AMBER),
+                            BridgeBindState::Starting => ("MCP Init".into(), pal.accent_gold),
+                            BridgeBindState::Failed(_) => ("MCP Port Busy".into(), pal.accent_amber),
                         };
                         status_pill(ui, &mcp_txt, mcp_col);
 
                         if let Some(ms) = self.last_latency_ms {
-                            status_pill(ui, &format!("{ms}ms"), ACCENT_VIOLET);
+                            status_pill(ui, &format!("{ms}ms"), pal.accent_violet);
                         }
 
                         if let Some(warn_text) = &self.partial_feed_notice {
                             let pill_resp = Frame::NONE
-                                .fill(egui::Color32::from_rgba_unmultiplied(186, 96, 10, 22))
+                                .fill(Color32::from_rgba_unmultiplied(
+                                    pal.accent_amber.r(),
+                                    pal.accent_amber.g(),
+                                    pal.accent_amber.b(),
+                                    26,
+                                ))
                                 .stroke(Stroke::new(
                                     1.0_f32,
-                                    egui::Color32::from_rgba_unmultiplied(186, 96, 10, 120),
+                                    Color32::from_rgba_unmultiplied(
+                                        pal.accent_amber.r(),
+                                        pal.accent_amber.g(),
+                                        pal.accent_amber.b(),
+                                        128,
+                                    ),
                                 ))
                                 .corner_radius(CornerRadius::same(12))
                                 .inner_margin(Margin::symmetric(8, 2))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new("일부 피드 제한")
+                                        RichText::new("Partial Feed")
                                             .size(10.5_f32)
                                             .strong()
-                                            .color(ACCENT_AMBER),
+                                            .color(pal.accent_amber),
                                     );
                                 })
                                 .response;
                             pill_resp.on_hover_text(format!(
-                                "일부 보조 DEX/거래소 피드 응답 제한 (핵심 CMC 피드 정상):\n{warn_text}"
+                                "Some secondary DEX/exchange feeds were limited (core CMC feed OK):\n{warn_text}"
                             ));
                         }
 
                         let ch_resp = Frame::NONE
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .fill(pal.bg_card)
+                            .stroke(Stroke::new(1.0_f32, pal.border_subtle))
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(Margin::symmetric(8, 2))
                             .show(ui, |ui| {
@@ -1563,13 +1634,13 @@ impl CmcQuantApp {
                                             ACCENT_WHATSAPP,
                                         ),
                                     ] {
-                                        live_dot(ui, if ready { col } else { TEXT_MUTED });
+                                        live_dot(ui, if ready { col } else { pal.text_muted });
                                         ui.label(
                                             RichText::new(code)
                                                 .monospace()
                                                 .size(10.5_f32)
                                                 .strong()
-                                                .color(if ready { col } else { TEXT_MUTED }),
+                                                .color(if ready { col } else { pal.text_muted }),
                                         );
                                     }
                                 });
@@ -1578,25 +1649,185 @@ impl CmcQuantApp {
                         if ch_resp
                             .interact(Sense::click())
                             .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("메신저 알림 연동 설정 열기 (Telegram · Discord · WhatsApp)")
+                            .on_hover_text("Open messenger alert settings (Telegram · Discord · WhatsApp)")
                             .clicked()
                         {
                             open_hub = true;
                         }
 
-                        status_pill(
-                            ui,
-                            if has_key {
-                                "CMC 실시간"
+                        // Unified Live Data Freshness + Next-Poll Countdown Pill
+                        let (pulse_txt, pulse_col, pulse_tip) = if !has_key {
+                            (
+                                "API Key Req.".to_string(),
+                                pal.accent_amber,
+                                "Click to open CMC API key configuration.".to_string(),
+                            )
+                        } else if self.in_flight_ticks || self.in_flight_rwa {
+                            (
+                                "LIVE Syncing…".to_string(),
+                                pal.accent_gold,
+                                "Fetching live CMC and cross-venue market data.".to_string(),
+                            )
+                        } else if !self.polling_enabled {
+                            (
+                                "Paused (Space)".to_string(),
+                                pal.accent_amber,
+                                "Click or press Space to resume the live stream.".to_string(),
+                            )
+                        } else if plan.exhausted {
+                            (
+                                "Reserve Hold".to_string(),
+                                pal.accent_crimson,
+                                "Auto-polling paused at monthly credit reserve. Click for a manual refresh (R).".to_string(),
+                            )
+                        } else {
+                            let rem_secs = Duration::from_secs_f64(plan.tick_interval_secs)
+                                .saturating_sub(self.last_poll.elapsed())
+                                .as_secs();
+                            let rem_fmt = if rem_secs >= 3600 {
+                                format!("{}m", rem_secs / 60)
                             } else {
-                                "API Key 필요"
-                            },
-                            if has_key {
-                                ACCENT_EMERALD
+                                format!("{:02}:{:02}", rem_secs / 60, rem_secs % 60)
+                            };
+                            let (age_lbl, is_stale) = match self.last_data_received_at {
+                                Some(rx_t) => {
+                                    let s = rx_t.elapsed().as_secs();
+                                    let stale_lim =
+                                        (plan.tick_interval_secs as u64 * 2).max(180);
+                                    let lbl = if s < 60 {
+                                        format!("{s}s")
+                                    } else {
+                                        format!("{}m", s / 60)
+                                    };
+                                    (Some(lbl), s > stale_lim)
+                                }
+                                None => (None, false),
+                            };
+                            let txt = match age_lbl {
+                                Some(a) => format!("LIVE {a} · {rem_fmt}"),
+                                None => format!("LIVE · {rem_fmt}"),
+                            };
+                            let col = if is_stale {
+                                pal.accent_amber
                             } else {
-                                ACCENT_AMBER
-                            },
-                        );
+                                pal.accent_emerald
+                            };
+                            let stretch = if plan.stretch > 1.001 {
+                                " (credit-budget stretched)"
+                            } else {
+                                ""
+                            };
+                            let tip = format!(
+                                "Live poll interval {:.0}s{stretch}\nNext auto-refresh in {rem_fmt} · Click to refresh now (R)",
+                                plan.tick_interval_secs
+                            );
+                            (txt, col, tip)
+                        };
+
+                        let pulse_resp = Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(
+                                pulse_col.r(),
+                                pulse_col.g(),
+                                pulse_col.b(),
+                                if pal.dark { 36 } else { 22 },
+                            ))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(
+                                    pulse_col.r(),
+                                    pulse_col.g(),
+                                    pulse_col.b(),
+                                    135,
+                                ),
+                            ))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    live_dot(ui, pulse_col);
+                                    ui.label(
+                                        RichText::new(&pulse_txt)
+                                            .monospace()
+                                            .size(10.5_f32)
+                                            .strong()
+                                            .color(pulse_col),
+                                    );
+                                });
+                            })
+                            .response;
+                        if pulse_resp
+                            .interact(Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(pulse_tip)
+                            .clicked()
+                        {
+                            if !has_key {
+                                open_hub = true;
+                                self.focus_api_key_next_frame = true;
+                            } else if !self.polling_enabled {
+                                self.polling_enabled = true;
+                            } else {
+                                match self.active_tab {
+                                    ActiveTab::LiquidityBoxPlot => self.trigger_rwa_refresh(true),
+                                    _ => self.trigger_tick_poll(),
+                                }
+                            }
+                        }
+
+                        // Compact Market Breadth Pill (only when room remains so 1140px windows never clip)
+                        if !self.trackers.is_empty() && ui.available_width() > 120.0_f32 {
+                            let b =
+                                MarketBreadthSummary::compute(&self.trackers, self.z_threshold);
+                            let up_cnt = b.advancing;
+                            let dn_cnt = b.declining;
+                            let anom_cnt = b.active_anomalies;
+                            let b_col = if b.bullish_anomalies > b.bearish_anomalies
+                                && b.bullish_anomalies > 0
+                            {
+                                pal.accent_emerald
+                            } else if b.bearish_anomalies > 0 {
+                                pal.accent_crimson
+                            } else if b.volume_anomalies > 0 {
+                                pal.accent_amber
+                            } else if up_cnt > dn_cnt {
+                                pal.accent_emerald
+                            } else if dn_cnt > up_cnt {
+                                pal.accent_crimson
+                            } else {
+                                pal.accent_slate
+                            };
+                            let b_txt = if anom_cnt > 0 {
+                                format!("▲{up_cnt}·▼{dn_cnt}·⚡{anom_cnt}")
+                            } else {
+                                format!("▲{up_cnt}·▼{dn_cnt}")
+                            };
+                            let b_resp = Frame::NONE
+                                .fill(pal.bg_card)
+                                .stroke(Stroke::new(1.0_f32, pal.border_subtle))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(Margin::symmetric(8, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(b_txt)
+                                            .monospace()
+                                            .size(10.5_f32)
+                                            .strong()
+                                            .color(b_col),
+                                    );
+                                })
+                                .response;
+                            b_resp.on_hover_text(format!(
+                                "Cross-Market Breadth ({} assets · Vol-weighted 1h {:+.2}%)\n• Advancing ▲{} (Bullish surge 🔥{})\n• Declining ▼{} (Bearish dump 💥{})\n• Flat {} · Volume anomalies ⚡{}",
+                                b.total,
+                                b.vol_weighted_change_1h,
+                                up_cnt,
+                                b.bullish_anomalies,
+                                dn_cnt,
+                                b.bearish_anomalies,
+                                b.flat,
+                                b.volume_anomalies
+                            ));
+                        }
                     });
                 });
             });
@@ -1612,7 +1843,9 @@ impl CmcQuantApp {
 
 impl eframe::App for CmcQuantApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        BG_CANVAS.to_normalized_gamma_f32()
+        palette_for(self.theme.is_dark())
+            .bg_canvas
+            .to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1623,23 +1856,32 @@ impl eframe::App for CmcQuantApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.applied_theme != Some(self.theme) {
+            apply_terminal_theme(ctx, self.theme);
+            self.applied_theme = Some(self.theme);
+        }
+
         self.process_async_results();
         self.refresh_mcp_bind_state_cache();
         if self.toast.as_ref().is_some_and(ToastNotice::is_expired) {
             self.toast = None;
         }
         self.handle_keyboard_shortcuts(ctx);
+        if self.applied_theme != Some(self.theme) {
+            apply_terminal_theme(ctx, self.theme);
+            self.applied_theme = Some(self.theme);
+        }
 
         let plan = self.budget_plan();
         if plan.exhausted {
             if !self.budget_exhausted_notified && self.has_api_key() {
                 self.budget_exhausted_notified = true;
                 self.status_message = format!(
-                    "! 크레딧 예비분({}) 도달 — 자동 폴링 중지",
+                    "! Credit reserve ({}) reached — auto-polling paused",
                     plan.reserve_credits
                 );
                 self.toast = Some(ToastNotice::new(
-                    "CMC 월간 크레딧이 예비분 이하라 자동 폴링을 멈췄습니다. 수동 갱신(R)은 가능합니다.",
+                    "Monthly CMC credits reached reserve floor; auto-polling paused. Manual refresh (R) remains available.",
                     ToastKind::Error,
                 ));
             }
@@ -1665,17 +1907,22 @@ impl eframe::App for CmcQuantApp {
         self.schedule_smart_repaint(ctx, &plan);
 
         let mut settings_dirty = self.render_left_sidebar(ctx);
+        if self.applied_theme != Some(self.theme) {
+            apply_terminal_theme(ctx, self.theme);
+            self.applied_theme = Some(self.theme);
+        }
         let mut secrets_dirty = false;
-        if self.render_top_header_bar(ctx) {
+        if self.render_top_header_bar(ctx, &plan) {
             settings_dirty = true;
         }
 
         let has_key = self.has_api_key();
+        let canvas_bg = palette_ctx(ctx).bg_canvas;
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(BG_CANVAS)
+                    .fill(canvas_bg)
                     .inner_margin(Margin::symmetric(16, 13)),
             )
             .show(ctx, |ui| match self.active_tab {
@@ -1698,6 +1945,10 @@ impl eframe::App for CmcQuantApp {
                             sort_state: &mut self.watchlist_sort,
                             search_query: &mut self.search_query,
                             total_anomalies: self.anomalies.len(),
+                            anomalies: &self.anomalies,
+                            liquidity_reports: &self.liquidity_reports,
+                            custom_rules: &self.custom_alert_rules,
+                            tick_flashes: &self.tick_flashes,
                             cached_mcp_json: &self.cached_mcp_json,
                             alert_rule: &mut self.anomaly_alert_rule,
                             channels: &self.alert_channels,
@@ -1716,6 +1967,17 @@ impl eframe::App for CmcQuantApp {
                     }
                     if actions.send_test_alert_for_selected {
                         self.send_manual_anomaly_briefing_for_selected();
+                    }
+                    if let Some(sym) = actions.jump_to_liquidity_symbol {
+                        if let Some(idx) = self
+                            .liquidity_reports
+                            .iter()
+                            .position(|r| r.symbol.eq_ignore_ascii_case(&sym))
+                        {
+                            self.selected_liquidity_idx = idx;
+                            self.active_tab = ActiveTab::LiquidityBoxPlot;
+                            settings_dirty = true;
+                        }
                     }
                     if actions.open_mcp_center {
                         self.active_tab = ActiveTab::McpSettings;
@@ -1743,12 +2005,13 @@ impl eframe::App for CmcQuantApp {
                         }
                         self.tick_counter = 0;
                         self.anomalies.clear();
+                        self.tick_flashes.clear();
                         self.alert_cooldowns.clear();
                         self.custom_rule_state.clear();
                         self.db_worker.send(DbWriteCommand::ClearLiveStats);
                         self.sync_mcp_anomalies();
                         self.toast = Some(ToastNotice::new(
-                            "누적 및 이동 윈도우 통계를 초기화했습니다.",
+                            "Reset cumulative and rolling-window statistics.",
                             ToastKind::Info,
                         ));
                     }
@@ -1765,6 +2028,8 @@ impl eframe::App for CmcQuantApp {
                             has_api_key: has_key,
                             in_flight_rwa: self.in_flight_rwa,
                             reports: &self.liquidity_reports,
+                            trackers: &self.trackers,
+                            z_threshold: self.z_threshold,
                             selected_idx: &mut self.selected_liquidity_idx,
                             boxplot_mode: &mut self.boxplot_mode,
                             compared_assets: &mut self.compared_liquidity_assets,
@@ -1785,6 +2050,33 @@ impl eframe::App for CmcQuantApp {
                     if actions.send_test_alert_for_selected {
                         self.send_manual_liquidity_briefing_for_selected();
                     }
+                    if let Some(sym) = actions.jump_to_anomaly_symbol {
+                        if let Some(idx) = self
+                            .trackers
+                            .iter()
+                            .position(|t| {
+                                t.source.contains("Spot") && t.symbol.eq_ignore_ascii_case(&sym)
+                            })
+                            .or_else(|| {
+                                self.trackers
+                                    .iter()
+                                    .position(|t| t.symbol.eq_ignore_ascii_case(&sym))
+                            })
+                            .or_else(|| {
+                                self.trackers.iter().position(|t| {
+                                    t.symbol
+                                        .split(['/', ' ', '['])
+                                        .any(|tok| tok.eq_ignore_ascii_case(&sym))
+                                })
+                            })
+                        {
+                            self.selected_tracker_idx = idx;
+                            self.filter_mode = WatchlistFilter::All;
+                            self.search_query.clear();
+                            self.active_tab = ActiveTab::AnomalyDetection;
+                            settings_dirty = true;
+                        }
+                    }
                     if actions.open_mcp_center {
                         self.active_tab = ActiveTab::McpSettings;
                         if actions.focus_api_key {
@@ -1800,13 +2092,13 @@ impl eframe::App for CmcQuantApp {
                             match save_json_with_resolved_path("rwa_liquidity_report.json", &json) {
                                 Ok(full_path) => {
                                     self.toast = Some(ToastNotice::new(
-                                        format!("유동성 리포트 저장 완료: {full_path}"),
+                                        format!("Saved liquidity report: {full_path}"),
                                         ToastKind::Success,
                                     ));
                                 }
                                 Err(e) => {
                                     self.toast = Some(ToastNotice::new(
-                                        format!("저장 실패: {e}"),
+                                        format!("Save failed: {e}"),
                                         ToastKind::Error,
                                     ));
                                 }
@@ -1891,12 +2183,13 @@ impl eframe::App for CmcQuantApp {
                         }
                         self.tick_counter = 0;
                         self.anomalies.clear();
+                        self.tick_flashes.clear();
                         self.alert_cooldowns.clear();
                         self.custom_rule_state.clear();
                         self.db_worker.send(DbWriteCommand::ClearLiveStats);
                         self.sync_mcp_anomalies();
                         self.toast = Some(ToastNotice::new(
-                            "전체 스트리밍 통계를 초기화했습니다.",
+                            "Reset all streaming statistics.",
                             ToastKind::Info,
                         ));
                     }
@@ -1905,7 +2198,7 @@ impl eframe::App for CmcQuantApp {
                         self.db_worker.send(DbWriteCommand::ClearLiveAnomalies);
                         self.sync_mcp_anomalies();
                         self.toast = Some(ToastNotice::new(
-                            "이상치 타임라인을 비웠습니다.",
+                            "Cleared anomaly timeline.",
                             ToastKind::Info,
                         ));
                     }
@@ -1913,7 +2206,7 @@ impl eframe::App for CmcQuantApp {
                         self.delivery_logs.clear();
                         self.db_worker.send(DbWriteCommand::ClearDeliveryLogs);
                         self.toast = Some(ToastNotice::new(
-                            "알림 발송 로그를 비웠습니다.",
+                            "Cleared alert delivery log.",
                             ToastKind::Info,
                         ));
                     }
@@ -1924,13 +2217,13 @@ impl eframe::App for CmcQuantApp {
                         ) {
                             Ok(full_path) => {
                                 self.toast = Some(ToastNotice::new(
-                                    format!("MCP JSON 저장 완료: {full_path}"),
+                                    format!("Saved MCP JSON: {full_path}"),
                                     ToastKind::Success,
                                 ));
                             }
                             Err(e) => {
                                 self.toast = Some(ToastNotice::new(
-                                    format!("저장 실패: {e}"),
+                                    format!("Save failed: {e}"),
                                     ToastKind::Error,
                                 ));
                             }

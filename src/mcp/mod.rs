@@ -57,14 +57,14 @@ pub fn build_mcp_anomaly_payload(anomalies: &[AnomalyEvent], z_threshold: f64) -
     }
 
     let suggested_prompt = if unique_symbols.is_empty() {
-        format!("현재 |Z-score| ≥ {z_threshold:.1} 임계치를 초과한 이상치 종목이 없습니다.")
+        format!("No assets currently exceed the |Z-score| ≥ {z_threshold:.1} anomaly threshold.")
     } else {
         format!(
-            "다음 종목들({})에서 Welford 온라인 Z-Score 및 이동 표준편차 기준 |Z| ≥ {:.1} 이상치가 탐지되었습니다. \
-             최근 뉴스, 온체인 고래 이동, DEX 풀 유동성 변화 및 거래소 공시를 기반으로 \
-             '지금 왜 이 자산의 거래량·가격이 비정상적으로 급변했는지' 원인을 분석해 주세요.",
-            unique_symbols.join(", "),
-            z_threshold
+            "Anomalies with |Z| ≥ {:.1} (Welford online Z-score and rolling standard deviation) were detected in: {}. \
+             Based on breaking news, on-chain whale transfers, DEX pool liquidity shifts, and exchange announcements, \
+             please analyze why volume and/or price moved abnormally right now.",
+            z_threshold,
+            unique_symbols.join(", ")
         )
     };
 
@@ -89,7 +89,7 @@ pub async fn run_local_mcp_bridge(
             l
         }
         Err(e) => {
-            let msg = format!("포트 {port} 바인딩 실패: {e}");
+            let msg = format!("Failed to bind port {port}: {e}");
             write_lock_recover(&shared).bind_state = BridgeBindState::Failed(msg.clone());
             return Err(msg);
         }
@@ -361,22 +361,22 @@ fn handle_mcp_message(req: Value, state: &Arc<RwLock<McpSharedState>>) -> Option
             "tools": [
                 {
                     "name": "get_realtime_anomalies",
-                    "description": "로그수익률·로그거래량 Welford O(1) 및 이동 표준편차 기준 |Z| ≥ 임계치 이상치 종목 컨텍스트 반환",
+                    "description": "Returns anomaly context for assets exceeding |Z| >= threshold across log-return and log-volume Welford O(1) and rolling Z-scores",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
-                            "symbol": { "type": "string", "description": "선택적 종목 심볼 필터 (예: BTC, ONDO)" },
-                            "min_abs_z": { "type": "number", "description": "선택적 최소 |Z| 임계치 오버라이드" }
+                            "symbol": { "type": "string", "description": "Optional ticker symbol filter (e.g. BTC, ONDO)" },
+                            "min_abs_z": { "type": "number", "description": "Optional minimum |Z| threshold override" }
                         }
                     }
                 },
                 {
                     "name": "get_rwa_liquidity_risk",
-                    "description": "RWA/멀티체인 토큰의 거래소별 HHI 집중도, 스프레드 괴리율, 퍼센타일 Box Plot 통계 반환",
+                    "description": "Returns cross-venue HHI concentration, spread dispersion (bps), and percentile box-plot statistics for RWA and multi-chain tokens",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
-                            "symbol": { "type": "string", "description": "선택적 자산 심볼 필터 (예: PAXG, USDY)" }
+                            "symbol": { "type": "string", "description": "Optional asset symbol filter (e.g. PAXG, USDY)" }
                         }
                     }
                 }
