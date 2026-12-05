@@ -15,6 +15,8 @@ A Windows desktop app (Rust, `eframe`/`egui`, `egui_plot`) that watches live Coi
 5. Optional: add a Telegram bot token / Discord webhook / WhatsApp settings in Tab 03 and press **Test**, then add rules with the preset buttons (`+ 1h ±5%`, `+ Price Cross`, ...).
 
 ## How to read the screen
+Hover a card title in the app (Tab 01 Z-score cards, Tab 02 HHI / spread / risk cards) for the same explanations.
+
 - **Z-score (σ)**: how unusual the latest move is compared with the asset's own recent moves. ±2.5σ (default threshold) is rare; 0σ is typical. Separate scores for price returns and for changes in 24h volume.
 - **Welford / Roll(20t) / MAD**: three baselines for the same Z-score: long-run (about one day), the last 20 samples, and a median-based version that ignores spikes. When they agree, the signal is robust.
 - **Spread (bps)**: how far apart the same asset trades across venues, after dropping outlier venues (1 bp = 0.01 %). "Full range" includes the outliers.

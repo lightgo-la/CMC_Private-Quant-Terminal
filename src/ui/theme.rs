@@ -1212,6 +1212,27 @@ pub fn accent_bar(ui: &mut Ui, accent: Color32) {
     ui.add_space(5.0_f32);
 }
 
+/// Plain-language explanations shown when hovering a KPI card title.
+pub const HELP_VOLUME_Z: &str = "How unusual the latest change in 24h trading volume is, compared with this coin's own recent changes.\n0 sigma = typical, +/-2.5 sigma (default threshold) = rare.\nWelford = long-run baseline (about a day), Roll(N t) = last N samples, MAD = median-based, ignores spikes.\n(1.02x) = current 24h volume versus its average.";
+pub const HELP_RETURN_Z: &str = "How unusual the latest price move is, compared with this coin's own recent moves (in bps, 1 bp = 0.01 %).\nMoves are scaled to a 60 s interval so a longer poll does not look like a bigger move.\nWelford / Roll / MAD: the same three baselines as the volume card.";
+pub const HELP_REGIME: &str = "A one-word summary of the two scores: Calm, Surge / Drop (price), Vol Burst (volume), Breakout / Selloff (both).\n'ticks' counts the samples behind the baselines; a restarted app restores them from its local database.";
+pub const HELP_HHI: &str = "Herfindahl-Hirschman Index: how concentrated 24h volume is across the venues the app can identify.\n0 = spread across many venues, 10,000 = a single venue. 1,500 and 2,500 are the usual 'moderate' and 'high' marks.\n'Low coverage' means identified venues explain under half of CMC's total volume, so treat it as a lower bound.";
+pub const HELP_SPREAD: &str = "How far apart the same asset trades across exchanges and DEX pools, after dropping outlier venues (1 bp = 0.01 %).\n'Full range' includes the outliers, usually a thin pool. The bar shows cheapest venue, VWAP and most expensive venue.";
+pub const HELP_RISK: &str = "A 0-100 indicator combining spread, concentration and outlier venues. Low / Watch / High are thresholds on this number.\nIt describes market structure right now; it is not a forecast or investment advice.";
+
+/// Help text for a KPI card title, if one is defined.
+pub fn kpi_help(title: &str) -> Option<&'static str> {
+    if title.starts_with("Log-Volume Z-Score") {
+        Some(HELP_VOLUME_Z)
+    } else if title.starts_with("Log-Return Z-Score") {
+        Some(HELP_RETURN_Z)
+    } else if title.starts_with("Signal Regime") {
+        Some(HELP_REGIME)
+    } else {
+        None
+    }
+}
+
 pub fn kpi_card(
     ui: &mut Ui,
     title: &str,
@@ -1226,12 +1247,15 @@ pub fn kpi_card(
         ui.set_min_height(KPI_CARD_MIN_HEIGHT);
         accent_bar(ui, accent);
 
-        ui.label(
+        let title_resp = ui.label(
             RichText::new(title)
                 .size(11.5_f32)
                 .strong()
                 .color(pal.text_secondary),
         );
+        if let Some(help) = kpi_help(title) {
+            title_resp.on_hover_text(help);
+        }
         ui.add_space(2.0_f32);
         fitted_label(ui, value, 20.0_f32, 12.0_f32, true, true, accent);
 
@@ -2039,6 +2063,18 @@ mod tests {
         assert!((hhi_gauge_fraction(2_500.0) - 0.65).abs() < 1e-6);
         assert!((hhi_gauge_fraction(10_000.0) - 1.0).abs() < 1e-6);
         assert_eq!(hhi_gauge_fraction(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn test_tab01_kpi_titles_have_help() {
+        for t in [
+            "Log-Volume Z-Score (Cumul. / Rolling)",
+            "Log-Return Z-Score (Trend-Neutral)",
+            "Signal Regime & Warm-Start History",
+        ] {
+            assert!(kpi_help(t).is_some(), "{t}");
+        }
+        assert!(kpi_help("Something else").is_none());
     }
 
     #[test]

@@ -1,7 +1,10 @@
 use crate::alerts::{AlertChannelsConfig, ConditionJoinMode, LiquidityAlertRule};
 use crate::stats::liquidity::{AssetLiquidityReport, ConcentrationGrade, MarketType, RiskLevel};
 use crate::stats::online::AssetAnomalyTracker;
-use crate::ui::theme::{category_grid_marks, legend_headroom_x, PLOT_LEGEND_RESERVE_PX};
+use crate::ui::theme::{
+    category_grid_marks, legend_headroom_x, HELP_HHI, HELP_RISK, HELP_SPREAD,
+    PLOT_LEGEND_RESERVE_PX,
+};
 use crate::ui::theme::{
     accent_bar, alert_drawer_frame_in, card_frame_in, channel_toggle_chip, delta_pill,
     ensure_room_in_row, fitted_label, gold_action_button, hhi_gauge, insight_banner,
@@ -849,7 +852,8 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                         .size(11.5_f32)
                         .strong()
                         .color(pal0.text_secondary),
-                );
+                )
+                .on_hover_text(HELP_HHI);
                 if selected.hhi.is_reliable() {
                     status_pill(ui, selected.hhi.grade.label(), accent);
                 } else {
@@ -921,7 +925,8 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                         .size(11.5_f32)
                         .strong()
                         .color(pal1.text_secondary),
-                );
+                )
+                .on_hover_text(HELP_SPREAD);
                 if selected.delta.has_prior {
                     delta_pill(ui, selected.delta.d_robust_spread_bps, "bps", 1, true, 0.4);
                 }
@@ -983,7 +988,8 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                         .size(11.5_f32)
                         .strong()
                         .color(pal2.text_secondary),
-                );
+                )
+                .on_hover_text(HELP_RISK);
                 status_pill(
                     ui,
                     &format!("{} Outliers", p.outliers.len()),
