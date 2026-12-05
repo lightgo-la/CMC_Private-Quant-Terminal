@@ -53,3 +53,16 @@ pub struct AnomalyEvent {
     pub volume_vs_mean_ratio: f64,
     pub trigger_reason: String,
 }
+
+/// Whole-market context from `/v1/global-metrics/quotes/latest` (Tab 01 banner).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GlobalMarketSnapshot {
+    pub total_market_cap_usd: f64,
+    pub total_volume_24h_usd: f64,
+    /// Total market cap change versus yesterday, in percent.
+    pub market_cap_change_24h_pct: f64,
+    pub btc_dominance_pct: f64,
+    pub eth_dominance_pct: f64,
+    pub stablecoin_market_cap_usd: f64,
+    pub last_updated: Option<String>,
+}

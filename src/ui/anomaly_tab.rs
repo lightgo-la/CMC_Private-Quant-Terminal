@@ -2,7 +2,7 @@ use crate::alerts::{
     matches_symbol_filter, AlertChannelsConfig, AnomalyAlertRule, AnomalyTriggerScope,
     CustomAlertRule, CustomComparator, CustomMetric,
 };
-use crate::data::models::AnomalyEvent;
+use crate::data::models::{AnomalyEvent, GlobalMarketSnapshot};
 use crate::stats::liquidity::AssetLiquidityReport;
 use crate::stats::online::{
     AssetAnomalyTracker, MarketBreadthSummary, SignalRegime, TickMetricPoint,
@@ -199,6 +199,8 @@ pub struct AnomalyViewContext<'a> {
     pub total_anomalies: usize,
     pub anomalies: &'a VecDeque<AnomalyEvent>,
     pub liquidity_reports: &'a [AssetLiquidityReport],
+    /// Whole-market context for the banner (hourly `global-metrics`), if fetched.
+    pub global_metrics: Option<&'a GlobalMarketSnapshot>,
     pub custom_rules: &'a [CustomAlertRule],
     pub tick_flashes: &'a HashMap<String, (Instant, i8)>,
     pub cached_mcp_json: &'a str,
@@ -297,6 +299,7 @@ pub fn render_anomaly_tab(ui: &mut Ui, ctx: AnomalyViewContext<'_>) -> AnomalyTa
             alert_enabled: ctx.alert_rule.enabled,
             show_alert_drawer: ctx.show_alert_drawer,
             chart_view: ctx.chart_view,
+            global_metrics: ctx.global_metrics,
         },
         &mut actions,
     );
@@ -388,6 +391,7 @@ struct BriefingBannerInput<'a> {
     alert_enabled: bool,
     show_alert_drawer: &'a mut bool,
     chart_view: &'a mut AnomalyChartView,
+    global_metrics: Option<&'a GlobalMarketSnapshot>,
 }
 
 /// The banner's "Recent Anomalies" strip only shows breaches from this window; older events
@@ -438,6 +442,7 @@ fn render_briefing_banner(
         alert_enabled,
         show_alert_drawer,
         chart_view,
+        global_metrics,
     } = input;
     let pal = palette(ui);
     let breadth = MarketBreadthSummary::compute(trackers, z_threshold);
@@ -626,6 +631,48 @@ fn render_briefing_banner(
                     .size(10.5_f32)
                     .color(pal.text_muted),
                 );
+
+                if let Some(g) = global_metrics {
+                    ui.separator();
+                    let chg_col = if g.market_cap_change_24h_pct >= 0.0 {
+                        pal.accent_emerald
+                    } else {
+                        pal.accent_crimson
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "Market {} ",
+                            format_usd_compact(g.total_market_cap_usd)
+                        ))
+                        .size(10.8_f32)
+                        .color(pal.text_secondary),
+                    );
+                    ui.label(
+                        RichText::new(format!("{:+.1}%", g.market_cap_change_24h_pct))
+                            .monospace()
+                            .size(10.5_f32)
+                            .color(chg_col),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "· BTC dom {:.1}% · Stables {}",
+                            g.btc_dominance_pct,
+                            format_usd_compact(g.stablecoin_market_cap_usd)
+                        ))
+                        .size(10.8_f32)
+                        .color(pal.text_secondary),
+                    )
+                    .on_hover_text(format!(
+                        "CoinMarketCap /v1/global-metrics/quotes/latest\nTotal market cap {} ({:+.2}% vs yesterday)\n24h volume {}\nBTC dominance {:.2}% · ETH {:.2}%\nStablecoin market cap {}\nUpdated {} UTC · refreshed hourly (1 credit)",
+                        format_usd_compact(g.total_market_cap_usd),
+                        g.market_cap_change_24h_pct,
+                        format_usd_compact(g.total_volume_24h_usd),
+                        g.btc_dominance_pct,
+                        g.eth_dominance_pct,
+                        format_usd_compact(g.stablecoin_market_cap_usd),
+                        g.last_updated.as_deref().map(format_timestamp_hms).unwrap_or_default()
+                    ));
+                }
 
                 ui.separator();
                 ui.label(

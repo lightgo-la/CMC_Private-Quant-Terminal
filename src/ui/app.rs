@@ -8,7 +8,9 @@ use crate::data::credit_budget::{self, BudgetInput, BudgetPlan};
 use crate::data::cmc_client::{
     build_shared_http_client, load_api_key_from_env_or_dotenv, CmcApiClient, LiveFetchDiagnostics,
 };
-use crate::data::models::{AnomalyEvent, AssetMarketsSnapshot, CmcKeyInfo, MarketTick};
+use crate::data::models::{
+    AnomalyEvent, AssetMarketsSnapshot, CmcKeyInfo, GlobalMarketSnapshot, MarketTick,
+};
 use crate::data::{dotenv_file_has_key, resolve_project_file};
 use crate::mcp::{
     build_mcp_anomaly_payload, run_local_mcp_bridge, BridgeBindState, McpSharedState,
@@ -125,6 +127,9 @@ const MCP_PORT: u16 = 8787;
 const MAX_RING_LOG_ITEMS: usize = 200;
 const SETTINGS_SAVE_DEBOUNCE: Duration = Duration::from_millis(450);
 const KEY_INFO_REFRESH_INTERVAL: Duration = Duration::from_secs(180);
+/// Global metrics cost 1 credit and CMC refreshes them every few minutes; hourly keeps them at
+/// ~720 credits a month (under 5 % of a 15,000-credit plan).
+const GLOBAL_METRICS_REFRESH_INTERVAL: Duration = Duration::from_secs(3_600);
 /// Trackers not seen in any feed for this long are dropped (rotating DEX pools, delisted coins).
 const TRACKER_STALE_SECS: i64 = 6 * 3_600;
 const MAX_TRACKERS: usize = 64;
@@ -133,6 +138,10 @@ enum AsyncResult {
     KeyInfo {
         epoch: u64,
         result: Result<(CmcKeyInfo, u128), String>,
+    },
+    GlobalMetrics {
+        epoch: u64,
+        result: Result<(GlobalMarketSnapshot, u64), String>,
     },
     LiveTicks {
         epoch: u64,
@@ -161,6 +170,9 @@ pub struct CmcQuantApp {
     focus_api_key_next_frame: bool,
     key_info: Option<CmcKeyInfo>,
     last_key_info_fetch: Option<Instant>,
+    last_global_fetch: Option<Instant>,
+    global_metrics: Option<GlobalMarketSnapshot>,
+    global_metrics_error: Option<String>,
     last_latency_ms: Option<u128>,
     last_data_received_at: Option<Instant>,
     partial_feed_notice: Option<String>,
@@ -318,6 +330,9 @@ impl CmcQuantApp {
             focus_api_key_next_frame: false,
             key_info: None,
             last_key_info_fetch: None,
+            last_global_fetch: None,
+            global_metrics: None,
+            global_metrics_error: None,
             last_latency_ms: None,
             last_data_received_at: None,
             partial_feed_notice: None,
@@ -676,6 +691,24 @@ impl CmcQuantApp {
         });
     }
 
+    fn fetch_global_metrics(&mut self) {
+        if !self.has_api_key()
+            || self
+                .last_global_fetch
+                .is_some_and(|t| t.elapsed() < GLOBAL_METRICS_REFRESH_INTERVAL)
+        {
+            return;
+        }
+        self.last_global_fetch = Some(Instant::now());
+        let epoch = self.request_epoch;
+        let client = CmcApiClient::with_client(self.http_client.clone(), self.api_key.clone());
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let result = client.fetch_global_metrics().await;
+            let _ = tx.send(AsyncResult::GlobalMetrics { epoch, result });
+        });
+    }
+
     fn fetch_key_info(&mut self, force: bool) {
         if !self.has_api_key() {
             return;
@@ -1023,6 +1056,24 @@ impl CmcQuantApp {
     fn process_async_results(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                AsyncResult::GlobalMetrics { epoch, result } => {
+                    if epoch != self.request_epoch {
+                        continue;
+                    }
+                    match result {
+                        Ok((snap, credits)) => {
+                            if let Some(info) = &mut self.key_info {
+                                info.credits_used_month =
+                                    info.credits_used_month.saturating_add(credits);
+                                info.credits_left_month =
+                                    info.credits_left_month.saturating_sub(credits);
+                            }
+                            self.global_metrics = Some(snap);
+                        }
+                        // Context only: keep the last snapshot and retry at the next hour.
+                        Err(err) => self.global_metrics_error = Some(err),
+                    }
+                }
                 AsyncResult::KeyInfo { epoch, result } => {
                     if epoch != self.request_epoch {
                         continue;
@@ -1063,6 +1114,7 @@ impl CmcQuantApp {
                             }
                             let count = ticks.len();
                             self.ingest_ticks(ticks, true);
+                            self.fetch_global_metrics();
                             self.status_message = format!(
                                 "CMC Live {count} assets · #{} ({}ms)",
                                 self.tick_counter, diag.elapsed_ms
@@ -1973,6 +2025,7 @@ impl eframe::App for CmcQuantApp {
                             total_anomalies: self.anomalies.len(),
                             anomalies: &self.anomalies,
                             liquidity_reports: &self.liquidity_reports,
+                            global_metrics: self.global_metrics.as_ref(),
                             custom_rules: &self.custom_alert_rules,
                             tick_flashes: &self.tick_flashes,
                             cached_mcp_json: &self.cached_mcp_json,

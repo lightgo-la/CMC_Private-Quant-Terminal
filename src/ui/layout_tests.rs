@@ -245,6 +245,13 @@ fn liquidity_tab_fits_every_window_width() {
 fn anomaly_tab_fits_every_window_width() {
     let trackers = trackers();
     let reports = reports();
+    let global = crate::data::models::GlobalMarketSnapshot {
+        total_market_cap_usd: 1.59e12,
+        market_cap_change_24h_pct: -14.5,
+        btc_dominance_pct: 54.2,
+        stablecoin_market_cap_usd: 2.64e11,
+        ..Default::default()
+    };
     let anomalies = sample_anomalies();
     let mut custom_rule = CustomAlertRule::new(1);
     custom_rule.symbol_filter = "BTC".into();
@@ -295,6 +302,7 @@ fn anomaly_tab_fits_every_window_width() {
                         total_anomalies: anomalies.len(),
                         anomalies: &anomalies,
                         liquidity_reports: &reports,
+                        global_metrics: Some(&global),
                         custom_rules: &custom_rules,
                         tick_flashes: &flashes,
                         cached_mcp_json: "{}",
@@ -313,6 +321,13 @@ fn anomaly_tab_fits_every_window_width() {
 fn dark_theme_fits_narrow_and_wide_windows() {
     let trackers = trackers();
     let reports = reports();
+    let global = crate::data::models::GlobalMarketSnapshot {
+        total_market_cap_usd: 1.59e12,
+        market_cap_change_24h_pct: -14.5,
+        btc_dominance_pct: 54.2,
+        stablecoin_market_cap_usd: 2.64e11,
+        ..Default::default()
+    };
     let anomalies = sample_anomalies();
     let custom_rules = vec![CustomAlertRule::new(1)];
     let flashes: HashMap<String, (Instant, i8)> = HashMap::new();
@@ -351,6 +366,7 @@ fn dark_theme_fits_narrow_and_wide_windows() {
                     total_anomalies: anomalies.len(),
                     anomalies: &anomalies,
                     liquidity_reports: &reports,
+                    global_metrics: Some(&global),
                     custom_rules: &custom_rules,
                     tick_flashes: &flashes,
                     cached_mcp_json: "{}",

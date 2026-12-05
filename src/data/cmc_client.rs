@@ -1,4 +1,4 @@
-use crate::data::models::{AssetMarketsSnapshot, CmcKeyInfo, MarketTick};
+use crate::data::models::{AssetMarketsSnapshot, CmcKeyInfo, GlobalMarketSnapshot, MarketTick};
 use crate::data::read_config_env_var;
 use crate::stats::liquidity::{MarketQuote, MarketType};
 use chrono::Utc;
@@ -194,6 +194,19 @@ impl CmcApiClient {
                 .map(str::to_string),
         };
         Ok((info, elapsed_ms))
+    }
+
+    /// Whole-market metrics (1 credit). Returns the snapshot and the credits CMC charged.
+    pub async fn fetch_global_metrics(&self) -> Result<(GlobalMarketSnapshot, u64), String> {
+        if !self.has_key() {
+            return Err("CMC API key is not configured.".into());
+        }
+        let before = self.credits_used();
+        let url = format!("{CMC_BASE_URL}/v1/global-metrics/quotes/latest?convert=USD");
+        let body = self.get_cmc_json_with_retry(&url, "Global metrics").await?;
+        let snap = parse_global_metrics(&body)
+            .ok_or_else(|| "Global metrics: response had no USD quote".to_string())?;
+        Ok((snap, self.credits_used().saturating_sub(before)))
     }
 
     pub async fn fetch_latest_ticks(&self, limit: usize) -> Result<(Vec<MarketTick>, u128), String> {
@@ -563,6 +576,26 @@ impl CmcApiClient {
             ))
         }
     }
+}
+
+/// Parses `/v1/global-metrics/quotes/latest`; `None` without a positive total market cap.
+pub fn parse_global_metrics(body: &Value) -> Option<GlobalMarketSnapshot> {
+    let data = body.get("data")?;
+    let usd = data.pointer("/quote/USD")?;
+    let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let total = num(usd, "total_market_cap");
+    (total.is_finite() && total > 0.0).then(|| GlobalMarketSnapshot {
+        total_market_cap_usd: total,
+        total_volume_24h_usd: num(usd, "total_volume_24h"),
+        market_cap_change_24h_pct: num(usd, "total_market_cap_yesterday_percentage_change"),
+        btc_dominance_pct: num(data, "btc_dominance"),
+        eth_dominance_pct: num(data, "eth_dominance"),
+        stablecoin_market_cap_usd: num(usd, "stablecoin_market_cap"),
+        last_updated: usd
+            .get("last_updated")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
 }
 
 /// Most extra watchlist symbols accepted (one quotes call covers 100 per credit; the tracker
@@ -1297,6 +1330,33 @@ mod tests {
         assert!((b.volume_24h_usd - 997_000.0).abs() < 1e-6);
         assert_eq!(k.price_usd, 2642.05, "USD books are untouched");
         assert!(!b.aggregate);
+    }
+
+    #[test]
+    fn test_parse_global_metrics_live_shape() {
+        // Shape and values of a live response on 2026-12-05 (trimmed).
+        let body = serde_json::json!({
+            "status": {"error_code": 0, "credit_count": 1},
+            "data": {
+                "btc_dominance": 54.2054465589,
+                "eth_dominance": 10.046865179751,
+                "active_cryptocurrencies": 7772,
+                "quote": {"USD": {
+                    "total_market_cap": 1591057631003.5012,
+                    "total_volume_24h": 223693591829.16,
+                    "total_market_cap_yesterday_percentage_change": -14.50633748,
+                    "stablecoin_market_cap": 264205900751.61224,
+                    "last_updated": "2026-12-05T14:08:59.999Z"
+                }}
+            }
+        });
+        let g = parse_global_metrics(&body).unwrap();
+        assert_eq!(g.total_market_cap_usd, 1591057631003.5012);
+        assert_eq!(g.market_cap_change_24h_pct, -14.50633748);
+        assert_eq!(g.btc_dominance_pct, 54.2054465589);
+        assert_eq!(g.stablecoin_market_cap_usd, 264205900751.61224);
+        assert_eq!(g.last_updated.as_deref(), Some("2026-12-05T14:08:59.999Z"));
+        assert!(parse_global_metrics(&serde_json::json!({"status": {"error_code": 1006}})).is_none());
     }
 
     #[test]
