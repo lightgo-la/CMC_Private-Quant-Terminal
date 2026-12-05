@@ -1,6 +1,11 @@
-use crate::alerts::{AlertChannelsConfig, AlertDeliveryRecord, ChannelKind, WhatsAppProvider};
+use crate::alerts::{
+    AlertChannelsConfig, AlertDeliveryRecord, ChannelKind, CustomAlertRule, WhatsAppProvider,
+};
+use crate::data::credit_budget::{self, BudgetPlan};
 use crate::data::models::{AnomalyEvent, CmcKeyInfo};
 use crate::mcp::BridgeBindState;
+use crate::stats::online::AssetAnomalyTracker;
+use crate::ui::custom_alerts::render_custom_alerts_card;
 use crate::ui::theme::{
     accent_bar, card_frame, gold_action_button, insight_banner, live_dot, section_heading,
     segmented_control, status_pill, ToastKind, ToastNotice, ACCENT_AMBER, ACCENT_CRIMSON,
@@ -27,6 +32,13 @@ pub struct HubViewContext<'a> {
     pub key_info: Option<&'a CmcKeyInfo>,
     pub last_latency_ms: Option<u128>,
     pub poll_interval_secs: &'a mut f32,
+    pub liquidity_interval_secs: &'a mut f32,
+    /// Liquidity auto-refresh runs only while the liquidity alert rule is enabled.
+    pub liquidity_auto_refresh: bool,
+    pub budget: BudgetPlan,
+    pub custom_rules: &'a mut Vec<CustomAlertRule>,
+    pub trackers: &'a [AssetAnomalyTracker],
+    pub default_symbol: &'a str,
     pub z_threshold: f64,
     pub anomalies: &'a VecDeque<AnomalyEvent>,
     pub cached_mcp_json: &'a str,
@@ -49,14 +61,19 @@ pub struct McpSettingsActions {
     pub test_single_channel: Option<ChannelKind>,
     pub jump_to_symbol: Option<(String, String)>,
     pub new_toast: Option<ToastNotice>,
+    pub custom_rules_changed: bool,
+    pub touched_custom_rule_ids: Vec<u64>,
 }
 
 pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSettingsActions {
     let mut actions = McpSettingsActions::default();
 
-    if *ctx.poll_interval_secs < 5.0 {
-        *ctx.poll_interval_secs = 5.0;
-        actions.poll_interval_changed = true;
+    let min_interval = credit_budget::MIN_INTERVAL_SECS as f32;
+    for v in [&mut *ctx.poll_interval_secs, &mut *ctx.liquidity_interval_secs] {
+        if !v.is_finite() || *v < min_interval {
+            *v = min_interval;
+            actions.poll_interval_changed = true;
+        }
     }
 
     let ready_ch = ctx.channels.ready_count();
@@ -115,6 +132,18 @@ pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSetti
 
     ui.add_space(9.0_f32);
 
+    let custom = render_custom_alerts_card(
+        ui,
+        ctx.custom_rules,
+        ctx.trackers,
+        ctx.channels,
+        ctx.default_symbol,
+    );
+    actions.custom_rules_changed = custom.changed;
+    actions.touched_custom_rule_ids = custom.touched_rule_ids;
+
+    ui.add_space(9.0_f32);
+
     ui.columns(2, |cols| {
         render_messenger_channels_card(&mut cols[0], ctx.channels, &mut actions);
         cols[0].add_space(9.0_f32);
@@ -127,6 +156,9 @@ pub fn render_mcp_settings_tab(ui: &mut Ui, ctx: HubViewContext<'_>) -> McpSetti
                 key_info: ctx.key_info,
                 last_latency_ms: ctx.last_latency_ms,
                 poll_interval_secs: ctx.poll_interval_secs,
+                liquidity_interval_secs: ctx.liquidity_interval_secs,
+                liquidity_auto_refresh: ctx.liquidity_auto_refresh,
+                budget: ctx.budget,
                 mcp_port: ctx.mcp_port,
                 sqlite_db_label: ctx.sqlite_db_label,
             },
@@ -385,6 +417,44 @@ fn render_messenger_channels_card(
                     }
                 });
 
+                if channels.whatsapp.provider == WhatsAppProvider::MetaCloudApi {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("템플릿:").size(11.5_f32).color(TEXT_SECONDARY));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut channels.whatsapp.meta_template_name)
+                                    .desired_width(150.0_f32)
+                                    .hint_text("승인된 템플릿 이름"),
+                            )
+                            .on_hover_text(
+                                "Meta는 24시간 대화 창 밖에서 먼저 보내는 메시지를 승인된 템플릿으로만 전달합니다.\n\
+                                 본문에 {{1}} 변수 하나가 있는 템플릿을 만들어 이름을 넣으세요. 비우면 일반 텍스트로 보냅니다.",
+                            )
+                            .changed()
+                        {
+                            actions.channels_changed = true;
+                        }
+                        ui.label(RichText::new("언어:").size(11.5_f32).color(TEXT_SECONDARY));
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut channels.whatsapp.meta_template_lang)
+                                    .desired_width(48.0_f32)
+                                    .hint_text("ko"),
+                            )
+                            .changed()
+                        {
+                            actions.channels_changed = true;
+                        }
+                    });
+                    if channels.whatsapp.meta_template_name.trim().is_empty() {
+                        ui.label(
+                            RichText::new("템플릿 없이 보내면 수신자가 24시간 안에 먼저 메시지를 보낸 경우에만 전달됩니다.")
+                                .size(10.5_f32)
+                                .color(ACCENT_AMBER),
+                        );
+                    }
+                }
+
                 ui.horizontal(|ui| {
                     let (key_label, key_hint) = match channels.whatsapp.provider {
                         WhatsAppProvider::MetaCloudApi => {
@@ -423,6 +493,9 @@ struct CmcCardInput<'a> {
     key_info: Option<&'a CmcKeyInfo>,
     last_latency_ms: Option<u128>,
     poll_interval_secs: &'a mut f32,
+    liquidity_interval_secs: &'a mut f32,
+    liquidity_auto_refresh: bool,
+    budget: BudgetPlan,
     mcp_port: u16,
     sqlite_db_label: &'a str,
 }
@@ -522,15 +595,20 @@ fn render_cmc_api_and_mcp_card(
         }
 
         ui.add_space(4.0_f32);
+        let interval_range =
+            credit_budget::MIN_INTERVAL_SECS as f32..=credit_budget::MAX_USER_INTERVAL_SECS as f32;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("실시간 폴링 간격:").size(11.5_f32).color(TEXT_SECONDARY));
-            let prev = *input.poll_interval_secs;
-            ui.add(
-                egui::Slider::new(input.poll_interval_secs, 5.0_f32..=120.0_f32)
-                    .suffix("초")
-                    .fixed_decimals(1),
-            );
-            if (prev - *input.poll_interval_secs).abs() > 0.05 {
+            ui.label(RichText::new("이상치 폴링 간격:").size(11.5_f32).color(TEXT_SECONDARY));
+            if ui
+                .add(
+                    egui::Slider::new(input.poll_interval_secs, interval_range.clone())
+                        .logarithmic(true)
+                        .suffix("초")
+                        .fixed_decimals(0),
+                )
+                .on_hover_text("CMC 시세는 60초마다 갱신되므로 60초보다 짧게 하면 같은 값을 다시 받아 크레딧만 씁니다.")
+                .changed()
+            {
                 actions.poll_interval_changed = true;
             }
 
@@ -556,16 +634,61 @@ fn render_cmc_api_and_mcp_card(
                 ui.data_mut(|d| d.insert_temp(confirm_id, now));
             }
         });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("유동성 갱신 간격:").size(11.5_f32).color(TEXT_SECONDARY));
+            if ui
+                .add(
+                    egui::Slider::new(input.liquidity_interval_secs, interval_range)
+                        .logarithmic(true)
+                        .suffix("초")
+                        .fixed_decimals(0),
+                )
+                .on_hover_text("유동성 알림을 켰을 때만 자동 갱신합니다 (회당 약 7 크레딧).")
+                .changed()
+            {
+                actions.poll_interval_changed = true;
+            }
+            if !input.liquidity_auto_refresh {
+                ui.label(RichText::new("(유동성 알림 꺼짐 → 자동 갱신 안 함)").size(10.5_f32).color(TEXT_MUTED));
+            }
+        });
 
-        let est_cr_per_hr = (3600.0_f32 / (*input.poll_interval_secs).max(5.0_f32)) * 3.0_f32;
-        let is_fast = *input.poll_interval_secs < 15.0_f32;
-        ui.label(
-            RichText::new(format!(
-                "실시간 CMC 전용 · 예상 크레딧 소모: 약 {est_cr_per_hr:.0} cr/시간 (key/info 3분 쓰로틀링 · 최소 5초 가드)"
-            ))
-            .size(10.5_f32)
-            .color(if is_fast { ACCENT_AMBER } else { TEXT_MUTED }),
-        );
+        let plan = input.budget;
+        let (budget_text, budget_col) = if plan.exhausted {
+            (
+                format!(
+                    "크레딧이 예비분({}) 이하라 자동 폴링을 멈췄습니다. 수동 갱신(R)만 가능합니다.",
+                    plan.reserve_credits
+                ),
+                ACCENT_CRIMSON,
+            )
+        } else if plan.stretch > 1.001 {
+            (
+                format!(
+                    "크레딧 보호: 리셋까지 버티도록 간격을 ×{:.1} 늘렸습니다 → 이상치 {:.0}초{} · 예상 {:.0} cr/시간",
+                    plan.stretch,
+                    plan.tick_interval_secs,
+                    plan.liquidity_interval_secs
+                        .map(|l| format!(" · 유동성 {l:.0}초"))
+                        .unwrap_or_default(),
+                    plan.projected_credits_per_hour
+                ),
+                ACCENT_AMBER,
+            )
+        } else {
+            (
+                format!(
+                    "실효 간격 이상치 {:.0}초{} · 예상 {:.0} cr/시간 (월 리셋까지 예산 안)",
+                    plan.tick_interval_secs,
+                    plan.liquidity_interval_secs
+                        .map(|l| format!(" · 유동성 {l:.0}초"))
+                        .unwrap_or_default(),
+                    plan.projected_credits_per_hour
+                ),
+                TEXT_MUTED,
+            )
+        };
+        ui.label(RichText::new(budget_text).size(10.5_f32).color(budget_col));
 
         ui.horizontal_wrapped(|ui| {
             status_pill(ui, "SQLite WAL 웜스타트", ACCENT_CYAN);

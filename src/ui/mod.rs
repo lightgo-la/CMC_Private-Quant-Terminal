@@ -1,5 +1,6 @@
 pub mod anomaly_tab;
 pub mod app;
+pub mod custom_alerts;
 pub mod liquidity_tab;
 pub mod mcp_settings_tab;
 pub mod theme;

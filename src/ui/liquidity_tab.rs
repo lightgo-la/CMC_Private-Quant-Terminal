@@ -550,16 +550,19 @@ fn render_liquidity_alert_drawer(
 fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport) {
     let top_venue = selected
         .market_rows
-        .first()
+        .iter()
+        .find(|r| !r.aggregate)
         .map(|r| r.exchange.as_str())
         .unwrap_or("-");
     let min_venue = selected
         .market_rows
         .iter()
+        .filter(|r| !r.aggregate)
         .min_by(|a, b| a.price_usd.total_cmp(&b.price_usd));
     let max_venue = selected
         .market_rows
         .iter()
+        .filter(|r| !r.aggregate)
         .max_by(|a, b| a.price_usd.total_cmp(&b.price_usd));
 
     let conc_desc = match selected.hhi.grade {
@@ -589,9 +592,22 @@ fn render_liquidity_verdict_banner(ui: &mut Ui, selected: &AssetLiquidityReport)
         _ => "단일 집계 기준입니다.".to_string(),
     };
 
+    let coverage_note = if selected.hhi.is_reliable() {
+        String::new()
+    } else {
+        format!(
+            " (식별된 거래소가 전체 거래량의 {:.0}%뿐이라 집중도는 참고용입니다)",
+            selected.hhi.coverage_pct
+        )
+    };
     let subtext = format!(
-        "{}개 실시간 마켓 중 1위({}) 점유율 {:.1}%로 {}, {}",
-        selected.market_count, top_venue, selected.hhi.top1_share_pct, conc_desc, price_detail
+        "식별된 {}개 마켓 중 1위({}) 점유율 {:.1}%로 {}, {}{}",
+        selected.market_count,
+        top_venue,
+        selected.hhi.top1_share_pct,
+        conc_desc,
+        price_detail,
+        coverage_note
     );
 
     insight_banner(
@@ -642,6 +658,19 @@ fn render_liquidity_kpis(ui: &mut Ui, selected: &AssetLiquidityReport) {
                 ))
                 .size(10.5_f32)
                 .color(TEXT_MUTED),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "식별 거래소 커버리지 {:.0}% (나머지는 '기타' 합산 추정치라 HHI에서 제외){}",
+                    selected.hhi.coverage_pct,
+                    if selected.hhi.is_reliable() { "" } else { " · 참고용" }
+                ))
+                .size(10.0_f32)
+                .color(if selected.hhi.is_reliable() { TEXT_MUTED } else { ACCENT_AMBER }),
+            )
+            .on_hover_text(
+                "CMC 총 거래량 중 개별 거래소·풀로 확인되지 않은 부분은 하나의 '기타' 묶음으로 표시됩니다. \
+                 묶음을 거래소 하나로 세면 집중도가 부풀려지므로 HHI·스프레드·Box Plot에서는 빼고 계산합니다.",
             );
         });
 
@@ -1053,7 +1082,7 @@ fn render_deviation_boxplot_with_venues(
 
         let lo_fence = dp.q1 - 1.5 * dp.iqr;
         let hi_fence = dp.q3 + 1.5 * dp.iqr;
-        for (j, row) in r.market_rows.iter().enumerate() {
+        for (j, row) in r.market_rows.iter().filter(|m| !m.aggregate).enumerate() {
             let is_out = row.vwap_dev_bps < lo_fence - 1e-9 || row.vwap_dev_bps > hi_fence + 1e-9;
             // Deterministic subtle horizontal jitter so overlapping venues separate visually
             let jitter = ((j as f64 % 5.0) - 2.0) * 0.045;
@@ -1567,9 +1596,14 @@ fn render_single_asset_usd_venue_comparison(
     .fill(Color32::from_rgba_unmultiplied(56, 128, 246, 88))
     .stroke(Stroke::new(2.2_f32, ACCENT_GOLD));
 
-    let rows = &selected.market_rows[..selected.market_rows.len().min(10)];
+    let rows: Vec<_> = selected
+        .market_rows
+        .iter()
+        .filter(|r| !r.aggregate)
+        .take(10)
+        .collect();
     let mut x_labels = vec!["전체 IQR".to_string()];
-    for r in rows {
+    for r in &rows {
         x_labels.push(abbreviate_venue_label(&r.exchange, 11));
     }
     let labels_axis = x_labels;
@@ -1819,14 +1853,26 @@ fn render_venue_breakdown_table(
                     .body(|mut body| {
                         for &idx in &order {
                             let row = &selected.market_rows[idx];
-                            let is_outlier =
-                                row.vwap_dev_bps < lo_fence - 1e-9 || row.vwap_dev_bps > hi_fence + 1e-9;
+                            let is_outlier = !row.aggregate
+                                && (row.vwap_dev_bps < lo_fence - 1e-9
+                                    || row.vwap_dev_bps > hi_fence + 1e-9);
 
                             body.row(26.5_f32, |mut r| {
                                 r.col(|ui| {
-                                    ui.label(
-                                        RichText::new(&row.exchange).strong().color(TEXT_PRIMARY),
-                                    );
+                                    if row.aggregate {
+                                        ui.label(
+                                            RichText::new(format!("{} · 합산 추정", row.exchange))
+                                                .italics()
+                                                .color(TEXT_MUTED),
+                                        )
+                                        .on_hover_text(
+                                            "개별 거래소로 확인되지 않은 거래량 묶음입니다. 가격은 CMC 기준가이며 HHI·스프레드 계산에서 제외됩니다.",
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new(&row.exchange).strong().color(TEXT_PRIMARY),
+                                        );
+                                    }
                                 });
                                 r.col(|ui| {
                                     let t_col = match row.market_type {

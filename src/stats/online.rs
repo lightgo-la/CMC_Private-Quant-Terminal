@@ -918,6 +918,35 @@ impl AssetAnomalyTracker {
     }
 }
 
+/// Removes trackers not seen in a feed for more than `stale_secs`, then keeps at most `max`
+/// (most recently seen first). Order of the survivors is preserved. Returns the removed count.
+pub fn prune_stale_trackers(
+    trackers: &mut Vec<AssetAnomalyTracker>,
+    now_epoch_secs: i64,
+    stale_secs: i64,
+    max: usize,
+) -> usize {
+    let before = trackers.len();
+    trackers.retain(|t| now_epoch_secs - t.last_seen_epoch_secs <= stale_secs);
+    if trackers.len() > max {
+        let mut seen: Vec<i64> = trackers.iter().map(|t| t.last_seen_epoch_secs).collect();
+        seen.sort_unstable_by(|a, b| b.cmp(a));
+        let cutoff = seen[max - 1];
+        let mut kept_at_cutoff = seen[..max].iter().filter(|&&s| s == cutoff).count();
+        trackers.retain(|t| {
+            if t.last_seen_epoch_secs > cutoff {
+                true
+            } else if t.last_seen_epoch_secs == cutoff && kept_at_cutoff > 0 {
+                kept_at_cutoff -= 1;
+                true
+            } else {
+                false
+            }
+        });
+    }
+    before - trackers.len()
+}
+
 fn parse_epoch_ms(ts: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(ts.trim())
         .ok()
@@ -1073,7 +1102,7 @@ mod tests {
     }
 
     fn jitter_price(i: u64) -> f64 {
-        96_000.0 * (1.0 + if i % 2 == 0 { 0.0004 } else { -0.0004 })
+        96_000.0 * (1.0 + if i.is_multiple_of(2) { 0.0004 } else { -0.0004 })
     }
 
     #[test]
@@ -1178,6 +1207,30 @@ mod tests {
             unbounded.update(20.0);
         }
         assert!(unbounded.mean() < 12.5);
+    }
+
+    #[test]
+    fn test_prune_drops_stale_trackers_and_caps_count() {
+        let mk = |sym: &str, seen: i64| {
+            let mut t = AssetAnomalyTracker::new(sym.into(), sym.into(), "DEX".into(), 10);
+            t.mark_seen(seen);
+            t
+        };
+        let now = 1_000_000;
+        let mut v = vec![
+            mk("A", now),
+            mk("OLD", now - 7 * 3600),
+            mk("B", now - 60),
+            mk("LEGACY", 0),
+            mk("C", now - 120),
+        ];
+        assert_eq!(prune_stale_trackers(&mut v, now, 6 * 3600, 64), 2);
+        let syms: Vec<_> = v.iter().map(|t| t.symbol.as_str()).collect();
+        assert_eq!(syms, ["A", "B", "C"], "order of survivors is preserved");
+
+        assert_eq!(prune_stale_trackers(&mut v, now, 6 * 3600, 2), 1);
+        let syms: Vec<_> = v.iter().map(|t| t.symbol.as_str()).collect();
+        assert_eq!(syms, ["A", "B"], "cap keeps the most recently seen");
     }
 
     #[test]

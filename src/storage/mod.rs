@@ -56,6 +56,14 @@ impl SecretVault {
         read_config_env_var(env_fallback_key)
     }
 
+    /// True when the OS credential vault itself (not the `.env` fallback) holds `account`.
+    pub fn vault_has(account: &str) -> bool {
+        keyring::Entry::new(KEYRING_SERVICE, account)
+            .ok()
+            .and_then(|e| e.get_password().ok())
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
     pub fn save_secret(account: &str, value: &str) -> bool {
         let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, account) else {
             return false;
@@ -454,6 +462,35 @@ impl QuantPersistenceDb {
         Ok(())
     }
 
+    /// Masks secret values already persisted in delivery logs (older builds stored reqwest
+    /// error text that embedded the Telegram bot token / CallMeBot key in the request URL).
+    /// Returns the number of rows rewritten.
+    pub fn scrub_delivery_logs(&mut self, secrets: &[String]) -> Result<usize, String> {
+        let mut changed = 0usize;
+        for sec in secrets {
+            let sec = sec.trim();
+            if sec.chars().count() < 8 {
+                continue;
+            }
+            let mut variants = vec![sec.to_string()];
+            let encoded = crate::alerts::percent_encode_query(sec);
+            if encoded != sec {
+                variants.push(encoded);
+            }
+            for v in variants {
+                changed += self
+                    .conn
+                    .execute(
+                        "UPDATE delivery_logs SET record_json = replace(record_json, ?1, '***')
+                         WHERE instr(record_json, ?1) > 0",
+                        params![v],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(changed)
+    }
+
     pub fn clear_delivery_logs(&mut self) -> Result<(), String> {
         self.conn
             .execute("DELETE FROM delivery_logs", [])
@@ -470,6 +507,7 @@ pub enum DbWriteCommand {
     ClearLiveStats,
     ClearLiveAnomalies,
     ClearDeliveryLogs,
+    ScrubSecrets(Vec<String>),
 }
 
 /// Non-blocking background SQLite writer thread so disk persistence adds 0ms to the `egui` frame loop.
@@ -515,6 +553,9 @@ impl PersistenceWorker {
                         }
                         DbWriteCommand::ClearDeliveryLogs => {
                             let _ = db.clear_delivery_logs();
+                        }
+                        DbWriteCommand::ScrubSecrets(secrets) => {
+                            let _ = db.scrub_delivery_logs(&secrets);
                         }
                     }
                 }
@@ -627,6 +668,27 @@ mod tests {
         assert_eq!(warm.next_anomaly_id, 43);
         assert_eq!(warm.liquidity_reports.len(), 1);
         assert_eq!(warm.delivery_logs.len(), 1);
+    }
+
+    #[test]
+    fn test_scrub_masks_tokens_already_stored_in_delivery_logs() {
+        let mut db = QuantPersistenceDb::open_in_memory().expect("in-memory SQLite");
+        let token = "123456:ABCdefGhIJKlmnoPQRstu".to_string();
+        let leaked = AlertDeliveryRecord {
+            timestamp_utc: "2026-12-05T01:05:01Z".into(),
+            channel: ChannelKind::Telegram,
+            symbol: "BTC".into(),
+            title: "t".into(),
+            success: false,
+            detail: format!("연결 오류: error sending request for url (https://api.telegram.org/bot{token}/sendMessage)"),
+        };
+        db.append_delivery_logs(&[leaked]).unwrap();
+        assert_eq!(db.scrub_delivery_logs(std::slice::from_ref(&token)).unwrap(), 1);
+        let warm = db.load_warm_state(3600);
+        assert_eq!(warm.delivery_logs.len(), 1);
+        assert!(!warm.delivery_logs[0].detail.contains(&token));
+        assert!(warm.delivery_logs[0].detail.contains("bot***/sendMessage"));
+        assert_eq!(db.scrub_delivery_logs(&[token]).unwrap(), 0, "idempotent");
     }
 
     #[test]

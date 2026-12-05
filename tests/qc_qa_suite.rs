@@ -21,7 +21,7 @@ use tokio::net::TcpStream;
 
 #[test]
 fn qc_01_welford_online_2500_cases() {
-    let mut rng = StdRng::seed_from_u64(2026_01);
+    let mut rng = StdRng::seed_from_u64(202_601);
     let mut passed = 0usize;
 
     for case in 0..2500 {
@@ -102,7 +102,7 @@ fn qc_01_welford_online_2500_cases() {
 
 #[test]
 fn qc_02_rolling_window_zscore_2500_cases() {
-    let mut rng = StdRng::seed_from_u64(2026_02);
+    let mut rng = StdRng::seed_from_u64(202_602);
     let mut passed = 0usize;
 
     for case in 0..2500 {
@@ -163,7 +163,7 @@ fn qc_02_rolling_window_zscore_2500_cases() {
 
 #[test]
 fn qc_03_hhi_and_spread_2500_cases() {
-    let mut rng = StdRng::seed_from_u64(2026_03);
+    let mut rng = StdRng::seed_from_u64(202_603);
     let mut passed = 0usize;
 
     for case in 0..2500 {
@@ -285,7 +285,7 @@ fn qc_03_hhi_and_spread_2500_cases() {
 
 #[test]
 fn qc_04_percentiles_and_boxplot_2500_cases() {
-    let mut rng = StdRng::seed_from_u64(2026_04);
+    let mut rng = StdRng::seed_from_u64(202_604);
     let mut passed = 0usize;
 
     for case in 0..2500 {
@@ -598,7 +598,11 @@ async fn qa_03_mcp_http_and_jsonrpc_bridge_95_scenarios() {
     );
 }
 
+/// Hits the real CMC Pro API with the key from `.env` / the environment and spends credits
+/// (about 1 + 3 + 7 per run), so it is excluded from the default `cargo test`.
+/// Run explicitly with: `cargo test --test qc_qa_suite -- --ignored qa_04`
 #[tokio::test]
+#[ignore = "live CMC API: needs CMC_API_KEY and network, consumes ~11 credits"]
 async fn qa_04_live_cmc_api_5_scenarios() {
     let api_key = load_api_key_from_env_or_dotenv();
     assert!(

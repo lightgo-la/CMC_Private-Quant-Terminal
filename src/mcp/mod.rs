@@ -163,6 +163,7 @@ async fn handle_http_connection(
         return Ok(());
     }
 
+    let mut extra_headers = String::new();
     let (status_line, body_opt) = match (method, clean_path) {
         ("GET", "/mcp/anomalies") => {
             let guard = read_lock_recover(&state);
@@ -176,10 +177,16 @@ async fn handle_http_connection(
                 serde_json::to_string_pretty(&guard.liquidity_reports).unwrap_or_else(|_| "[]".into());
             ("HTTP/1.1 200 OK", Some(json_str))
         }
-        ("POST", "/mcp") => match handle_mcp_jsonrpc(body_str, &state) {
+        ("POST", "/mcp") => match handle_mcp_body(body_str, &state) {
             Some(reply_json) => ("HTTP/1.1 200 OK", Some(reply_json)),
             None => ("HTTP/1.1 202 Accepted", None),
         },
+        // Streamable HTTP: a server without an SSE stream answers GET /mcp with 405.
+        (_, "/mcp") => {
+            extra_headers.push_str("Allow: POST, OPTIONS\r\n");
+            let err_json = json!({ "error": "Method Not Allowed", "allow": ["POST", "OPTIONS"] }).to_string();
+            ("HTTP/1.1 405 Method Not Allowed", Some(err_json))
+        }
         ("GET", "/") => {
             let info = json!({
                 "service": "CMC Private Quant Terminal",
@@ -205,7 +212,7 @@ async fn handle_http_connection(
 
     let response = match body_opt {
         Some(body_json) => format!(
-            "{status_line}\r\nContent-Type: application/json; charset=utf-8\r\n{cors_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body_json}",
+            "{status_line}\r\nContent-Type: application/json; charset=utf-8\r\n{cors_header}{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body_json}",
             body_json.len()
         ),
         None => format!(
@@ -277,9 +284,10 @@ fn parse_content_length(header_bytes: &[u8]) -> usize {
     0
 }
 
-/// Processes a JSON-RPC 2.0 request or notification (`None` for notifications).
-fn handle_mcp_jsonrpc(raw_body: &str, state: &Arc<RwLock<McpSharedState>>) -> Option<String> {
-    let req: Value = match serde_json::from_str(raw_body) {
+/// Processes a POST /mcp body: a single JSON-RPC message or a batch (array). Returns `None`
+/// when nothing needs answering (only notifications), which maps to `202 Accepted`.
+fn handle_mcp_body(raw_body: &str, state: &Arc<RwLock<McpSharedState>>) -> Option<String> {
+    let parsed: Value = match serde_json::from_str(raw_body) {
         Ok(v) => v,
         Err(e) => {
             return Some(
@@ -292,21 +300,52 @@ fn handle_mcp_jsonrpc(raw_body: &str, state: &Arc<RwLock<McpSharedState>>) -> Op
             );
         }
     };
+    match parsed {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Some(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": { "code": -32600, "message": "Invalid Request: empty batch" }
+                    })
+                    .to_string(),
+                );
+            }
+            let replies: Vec<Value> = items
+                .into_iter()
+                .filter_map(|item| handle_mcp_message(item, state))
+                .collect();
+            (!replies.is_empty()).then(|| Value::Array(replies).to_string())
+        }
+        single => handle_mcp_message(single, state).map(|v| v.to_string()),
+    }
+}
+
+#[cfg(test)]
+fn handle_mcp_jsonrpc(raw_body: &str, state: &Arc<RwLock<McpSharedState>>) -> Option<String> {
+    handle_mcp_body(raw_body, state)
+}
+
+/// Processes one JSON-RPC 2.0 request or notification (`None` for notifications).
+fn handle_mcp_message(req: Value, state: &Arc<RwLock<McpSharedState>>) -> Option<Value> {
+    if !req.is_object() {
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": Value::Null,
+            "error": { "code": -32600, "message": "Invalid Request: not an object" }
+        }));
+    }
 
     // JSON-RPC 2.0 notifications omit `id` and must not receive a JSON-RPC response envelope
-    let Some(id) = req.get("id").cloned() else {
-        return None;
-    };
+    let id = req.get("id").cloned()?;
 
     let Some(method) = req.get("method").and_then(Value::as_str) else {
-        return Some(
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32600, "message": "Invalid Request: missing method" }
-            })
-            .to_string(),
-        );
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32600, "message": "Invalid Request: missing method" }
+        }));
     };
 
     let ok_result = match method {
@@ -406,7 +445,7 @@ fn handle_mcp_jsonrpc(raw_body: &str, state: &Arc<RwLock<McpSharedState>>) -> Op
         }),
     };
 
-    Some(envelope.to_string())
+    Some(envelope)
 }
 
 fn read_lock_recover(
@@ -494,6 +533,48 @@ mod tests {
         assert_eq!(bundle.anomaly_count, 2);
         assert_eq!(bundle.suggested_llm_prompt.matches("ETH").count(), 1);
         assert!(!bundle.suggested_llm_prompt.contains("BTC"));
+    }
+
+    #[test]
+    fn test_jsonrpc_batch_requests_and_notifications() {
+        let shared = Arc::new(RwLock::new(McpSharedState::default()));
+        let batch = r#"[
+            {"jsonrpc":"2.0","id":1,"method":"ping"},
+            {"jsonrpc":"2.0","method":"notifications/initialized"},
+            {"jsonrpc":"2.0","id":2,"method":"tools/list"}
+        ]"#;
+        let resp: Value = serde_json::from_str(&handle_mcp_body(batch, &shared).unwrap()).unwrap();
+        let arr = resp.as_array().expect("batch answers with an array");
+        assert_eq!(arr.len(), 2, "notification gets no reply");
+        assert_eq!(arr[0]["id"], 1);
+        assert_eq!(arr[1]["id"], 2);
+
+        let only_notifs = r#"[{"jsonrpc":"2.0","method":"notifications/initialized"}]"#;
+        assert!(handle_mcp_body(only_notifs, &shared).is_none());
+
+        let empty: Value = serde_json::from_str(&handle_mcp_body("[]", &shared).unwrap()).unwrap();
+        assert_eq!(empty["error"]["code"], -32600);
+    }
+
+    #[tokio::test]
+    async fn test_get_on_mcp_endpoint_is_405_with_allow_header() {
+        let shared = Arc::new(RwLock::new(McpSharedState::default()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let st = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let _ = handle_http_connection(sock, st).await;
+        });
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        c.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        c.read_to_end(&mut out).await.unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("HTTP/1.1 405"), "{text}");
+        assert!(text.contains("Allow: POST, OPTIONS"), "{text}");
     }
 
     #[test]

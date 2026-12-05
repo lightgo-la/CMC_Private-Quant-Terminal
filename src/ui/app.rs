@@ -1,17 +1,19 @@
 use crate::alerts::{
-    dispatch_multichannel_alert, AlertCategory, AlertChannelsConfig, AlertCooldownRegistry,
-    AlertDeliveryRecord, AlertPayload, AnomalyAlertRule, ChannelKind, LiquidityAlertRule,
+    dispatch_multichannel_alert, matches_symbol_filter, redact_secrets, AlertCategory,
+    AlertChannelsConfig, AlertCooldownRegistry, AlertDeliveryRecord, AlertPayload,
+    AnomalyAlertRule, ChannelKind, CustomAlertRule, CustomRuleState, LiquidityAlertRule,
 };
+use crate::data::credit_budget::{self, BudgetInput, BudgetPlan};
 use crate::data::cmc_client::{
     build_shared_http_client, load_api_key_from_env_or_dotenv, CmcApiClient, LiveFetchDiagnostics,
 };
 use crate::data::models::{AnomalyEvent, AssetMarketsSnapshot, CmcKeyInfo, MarketTick};
-use crate::data::resolve_project_file;
+use crate::data::{dotenv_file_has_key, resolve_project_file};
 use crate::mcp::{
     build_mcp_anomaly_payload, run_local_mcp_bridge, BridgeBindState, McpSharedState,
 };
 use crate::stats::liquidity::{analyze_asset_liquidity, AssetLiquidityReport, RiskLevel};
-use crate::stats::online::AssetAnomalyTracker;
+use crate::stats::online::{prune_stale_trackers, AssetAnomalyTracker};
 use crate::storage::{DbWriteCommand, PersistenceWorker, SecretVault, WarmStartBundle};
 use crate::ui::anomaly_tab::{
     compute_visible_watchlist_indices, render_anomaly_tab, AnomalyChartView, AnomalyViewContext,
@@ -69,7 +71,10 @@ struct TerminalSettings {
     active_tab: ActiveTab,
     z_threshold: f64,
     rolling_window: usize,
+    /// User floor for the anomaly tick poll (the credit budget may only lengthen it).
     poll_interval_secs: f32,
+    liquidity_interval_secs: f32,
+    custom_alert_rules: Vec<CustomAlertRule>,
     anomaly_chart_view: AnomalyChartView,
     multi_z_metric: MultiZMetric,
     compared_anomaly_keys: Vec<String>,
@@ -88,7 +93,9 @@ impl Default for TerminalSettings {
             active_tab: ActiveTab::AnomalyDetection,
             z_threshold: 2.5,
             rolling_window: 20,
-            poll_interval_secs: 15.0,
+            poll_interval_secs: credit_budget::DEFAULT_TICK_INTERVAL_SECS as f32,
+            liquidity_interval_secs: credit_budget::DEFAULT_LIQUIDITY_INTERVAL_SECS as f32,
+            custom_alert_rules: Vec::new(),
             anomaly_chart_view: AnomalyChartView::Dual,
             multi_z_metric: MultiZMetric::DominantSignedZ,
             compared_anomaly_keys: Vec::new(),
@@ -108,6 +115,9 @@ const MCP_PORT: u16 = 8787;
 const MAX_RING_LOG_ITEMS: usize = 200;
 const SETTINGS_SAVE_DEBOUNCE: Duration = Duration::from_millis(450);
 const KEY_INFO_REFRESH_INTERVAL: Duration = Duration::from_secs(180);
+/// Trackers not seen in any feed for this long are dropped (rotating DEX pools, delisted coins).
+const TRACKER_STALE_SECS: i64 = 6 * 3_600;
+const MAX_TRACKERS: usize = 64;
 
 enum AsyncResult {
     KeyInfo {
@@ -143,6 +153,10 @@ pub struct CmcQuantApp {
     partial_feed_notice: Option<String>,
     polling_enabled: bool,
     poll_interval_secs: f32,
+    liquidity_interval_secs: f32,
+    tick_cost_estimate: f64,
+    liquidity_cost_estimate: f64,
+    budget_exhausted_notified: bool,
     last_poll: Instant,
     last_liquidity_auto_poll: Instant,
     settings_dirty_since: Option<Instant>,
@@ -178,6 +192,8 @@ pub struct CmcQuantApp {
     alert_channels: AlertChannelsConfig,
     alert_cooldowns: AlertCooldownRegistry,
     delivery_logs: VecDeque<AlertDeliveryRecord>,
+    custom_alert_rules: Vec<CustomAlertRule>,
+    custom_rule_state: CustomRuleState,
 
     tx: mpsc::Sender<AsyncResult>,
     rx: mpsc::Receiver<AsyncResult>,
@@ -205,9 +221,24 @@ impl CmcQuantApp {
         };
         let has_key = !api_key.trim().is_empty();
 
+        // A key that only exists in the plaintext .env is copied into the OS credential vault,
+        // and the user is told the .env line can be deleted (the app never deletes it itself).
+        let mut startup_notice: Option<String> = None;
+        if has_key && !SecretVault::vault_has("cmc_api_key") {
+            let _ = SecretVault::save_secret("cmc_api_key", &api_key);
+        }
+        if dotenv_file_has_key("CMC_API_KEY") && SecretVault::vault_has("cmc_api_key") {
+            startup_notice = Some(
+                "CMC 키가 Windows 자격 증명에 저장돼 있습니다. 프로젝트 폴더 .env의 CMC_API_KEY 줄(평문, OneDrive 동기화 대상)은 지워도 됩니다."
+                    .to_string(),
+            );
+        }
+
         let z_threshold = sanitize_f64(saved.z_threshold, 1.5, 5.0, 2.5);
         let rolling_window = saved.rolling_window.clamp(5, 60);
-        let poll_interval = sanitize_f32(saved.poll_interval_secs, 5.0, 120.0, 15.0);
+        let poll_interval = credit_budget::clamp_user_interval(saved.poll_interval_secs as f64) as f32;
+        let liquidity_interval =
+            credit_budget::clamp_user_interval(saved.liquidity_interval_secs as f64) as f32;
 
         let (db_worker, warm_live) = PersistenceWorker::spawn_default();
         let sqlite_db_label = db_worker.db_path().display().to_string();
@@ -216,11 +247,22 @@ impl CmcQuantApp {
             anomalies,
             next_anomaly_id,
             liquidity_reports,
-            delivery_logs,
+            mut delivery_logs,
         } = warm_live.unwrap_or_default();
+
+        // Older builds wrote reqwest errors (with the Telegram bot token in the URL) into the
+        // delivery log: mask them in memory and in SQLite.
+        let secrets = saved.alert_channels.secret_values();
+        if !secrets.is_empty() {
+            for rec in &mut delivery_logs {
+                rec.detail = redact_secrets(&rec.detail, &secrets);
+            }
+            db_worker.send(DbWriteCommand::ScrubSecrets(secrets));
+        }
 
         let mut restored_tick_counter = 0u64;
         for tr in &mut trackers {
+            tr.migrate_after_load();
             if tr.volume_rolling.window_size() != rolling_window {
                 tr.set_rolling_window(rolling_window);
             }
@@ -262,6 +304,10 @@ impl CmcQuantApp {
             partial_feed_notice: None,
             polling_enabled: true,
             poll_interval_secs: poll_interval,
+            liquidity_interval_secs: liquidity_interval,
+            tick_cost_estimate: credit_budget::DEFAULT_TICK_CREDITS,
+            liquidity_cost_estimate: credit_budget::DEFAULT_LIQUIDITY_CREDITS,
+            budget_exhausted_notified: false,
             last_poll: Instant::now(),
             last_liquidity_auto_poll: Instant::now(),
             settings_dirty_since: None,
@@ -294,6 +340,8 @@ impl CmcQuantApp {
             alert_channels: saved.alert_channels,
             alert_cooldowns: AlertCooldownRegistry::default(),
             delivery_logs,
+            custom_alert_rules: saved.custom_alert_rules,
+            custom_rule_state: CustomRuleState::default(),
             tx,
             rx,
             in_flight_ticks: false,
@@ -309,7 +357,7 @@ impl CmcQuantApp {
             } else {
                 "CMC API Key 등록 필요".into()
             },
-            toast: None,
+            toast: startup_notice.map(|m| ToastNotice::new(m, ToastKind::Info)),
         };
 
         if migrated_legacy {
@@ -356,6 +404,8 @@ impl CmcQuantApp {
             z_threshold: self.z_threshold,
             rolling_window: self.rolling_window,
             poll_interval_secs: self.poll_interval_secs,
+            liquidity_interval_secs: self.liquidity_interval_secs,
+            custom_alert_rules: self.custom_alert_rules.clone(),
             anomaly_chart_view: self.chart_view,
             multi_z_metric: self.multi_z_metric,
             compared_anomaly_keys: self.compared_anomaly_keys.clone(),
@@ -633,7 +683,9 @@ impl CmcQuantApp {
         }
         self.flush_settings_now(true);
         self.request_epoch = self.request_epoch.wrapping_add(1);
-        self.poll_interval_secs = sanitize_f32(self.poll_interval_secs, 5.0, 120.0, 15.0);
+        self.poll_interval_secs =
+            credit_budget::clamp_user_interval(self.poll_interval_secs as f64) as f32;
+        self.budget_exhausted_notified = false;
         self.in_flight_ticks = false;
         self.in_flight_rwa = false;
         self.fetch_key_info(true);
@@ -649,7 +701,9 @@ impl CmcQuantApp {
         let mut any_ingested = false;
         let mut new_anomalies: Vec<AnomalyEvent> = Vec::new();
         let mut pending_alerts: Vec<(String, AlertPayload)> = Vec::new();
+        let mut pending_custom: Vec<(String, AlertPayload, [bool; 3])> = Vec::new();
         let next_tick_no = self.tick_counter + 1;
+        let now_epoch = Utc::now().timestamp();
 
         for tick in ticks {
             let tracker_idx = if let Some(pos) = self
@@ -667,6 +721,7 @@ impl CmcQuantApp {
                 ));
                 self.trackers.len() - 1
             };
+            self.trackers[tracker_idx].mark_seen(now_epoch);
 
             if self.trackers[tracker_idx].check_and_mark_upstream(
                 tick.upstream_updated_at.as_deref(),
@@ -678,10 +733,14 @@ impl CmcQuantApp {
 
             any_ingested = true;
             self.trackers[tracker_idx].latest_change_24h = tick.percent_change_24h;
+            self.trackers[tracker_idx].latest_change_1h = tick.percent_change_1h;
             let prior_mean_vol = self.trackers[tracker_idx].volume_welford.mean();
-            let point = self.trackers[tracker_idx].ingest(
+            // Sample instant = upstream `last_updated` (CMC refresh time), so interval
+            // normalization and gap detection follow the data, not our polling jitter.
+            let point = self.trackers[tracker_idx].ingest_sample(
                 next_tick_no,
                 tick.timestamp_utc.clone(),
+                tick.upstream_updated_at.as_deref(),
                 tick.price_usd,
                 tick.volume_24h_usd,
                 self.z_threshold,
@@ -740,11 +799,42 @@ impl CmcQuantApp {
                         pending_alerts.push((cd_key, alert_payload));
                     }
                 }
+
+                // User-defined condition rules
+                let tr_ref = &self.trackers[tracker_idx];
+                for rule in &self.custom_alert_rules {
+                    if !rule.enabled || !matches_symbol_filter(&rule.symbol_filter, &tr_ref.symbol) {
+                        continue;
+                    }
+                    let matched = rule.matched_value(tr_ref);
+                    let key = rule.state_key(tr_ref);
+                    if self
+                        .custom_rule_state
+                        .should_fire(&key, rule, matched.is_some())
+                    {
+                        if let Some(value) = matched {
+                            if self.alert_cooldowns.try_acquire(&key, rule.cooldown_secs) {
+                                pending_custom.push((
+                                    key,
+                                    rule.build_payload(tr_ref, value),
+                                    [rule.use_telegram, rule.use_discord, rule.use_whatsapp],
+                                ));
+                            } else {
+                                // Swallowed by the cooldown: re-arm so it fires once it expires.
+                                self.custom_rule_state.rearm(&key);
+                            }
+                        }
+                    }
+                }
             }
         }
 
+        let pruned = self.prune_trackers(now_epoch);
+
         if any_ingested {
             self.tick_counter = next_tick_no;
+        }
+        if any_ingested || pruned > 0 {
             self.db_worker
                 .send(DbWriteCommand::SaveTrackers(self.trackers.clone()));
         }
@@ -755,12 +845,36 @@ impl CmcQuantApp {
         for (cd_key, payload) in pending_alerts {
             self.dispatch_alert(payload, use_tg, use_dc, use_wa, false, Some(cd_key));
         }
+        for (cd_key, payload, [tg, dc, wa]) in pending_custom {
+            self.dispatch_alert(payload, tg, dc, wa, false, Some(cd_key));
+        }
 
         if !new_anomalies.is_empty() {
             self.db_worker
                 .send(DbWriteCommand::AppendAnomalies(new_anomalies));
             self.sync_mcp_anomalies();
         }
+    }
+
+    /// Drops trackers not seen for `TRACKER_STALE_SECS` and caps the total, keeping the
+    /// current selection when it survives. Returns how many were removed.
+    fn prune_trackers(&mut self, now_epoch: i64) -> usize {
+        let selected_key = self
+            .trackers
+            .get(self.selected_tracker_idx)
+            .map(|t| (t.symbol.clone(), t.source.clone()));
+        let removed =
+            prune_stale_trackers(&mut self.trackers, now_epoch, TRACKER_STALE_SECS, MAX_TRACKERS);
+        if removed > 0 {
+            self.selected_tracker_idx = selected_key
+                .and_then(|(sym, src)| {
+                    self.trackers
+                        .iter()
+                        .position(|t| t.symbol == sym && t.source == src)
+                })
+                .unwrap_or(0);
+        }
+        removed
     }
 
     fn update_liquidity_reports(
@@ -891,9 +1005,15 @@ impl CmcQuantApp {
                             } else {
                                 Some(diag.partial_warnings.join("\n"))
                             };
+                            self.tick_cost_estimate = credit_budget::update_cost_estimate(
+                                self.tick_cost_estimate,
+                                diag.credits_used,
+                            );
                             if let Some(info) = &mut self.key_info {
-                                info.credits_used_month = info.credits_used_month.saturating_add(3);
-                                info.credits_left_month = info.credits_left_month.saturating_sub(3);
+                                info.credits_used_month =
+                                    info.credits_used_month.saturating_add(diag.credits_used);
+                                info.credits_left_month =
+                                    info.credits_left_month.saturating_sub(diag.credits_used);
                             }
                             let count = ticks.len();
                             self.ingest_ticks(ticks, true);
@@ -920,20 +1040,23 @@ impl CmcQuantApp {
                             if !diag.partial_warnings.is_empty() {
                                 self.partial_feed_notice = Some(diag.partial_warnings.join("\n"));
                             }
+                            self.liquidity_cost_estimate = credit_budget::update_cost_estimate(
+                                self.liquidity_cost_estimate,
+                                diag.credits_used,
+                            );
                             if let Some(info) = &mut self.key_info {
-                                info.credits_used_month = info.credits_used_month.saturating_add(4);
-                                info.credits_left_month = info.credits_left_month.saturating_sub(4);
+                                info.credits_used_month =
+                                    info.credits_used_month.saturating_add(diag.credits_used);
+                                info.credits_left_month =
+                                    info.credits_left_month.saturating_sub(diag.credits_used);
                             }
                             let count = snaps.len();
                             let pools: usize = snaps.iter().map(|s| s.quotes.len()).sum();
                             self.update_liquidity_reports(snaps, true);
-                            self.toast = Some(ToastNotice::new(
-                                format!(
-                                    "실시간 {count}개 자산 · {pools}개 거래소·풀 교차 검증 완료 ({}ms)",
-                                    diag.elapsed_ms
-                                ),
-                                ToastKind::Success,
-                            ));
+                            self.status_message = format!(
+                                "유동성 {count}개 자산 · {pools}개 거래소·풀 ({}ms · {} cr)",
+                                diag.elapsed_ms, diag.credits_used
+                            );
                             self.fetch_key_info(false);
                         }
                         Err(err) => {
@@ -945,18 +1068,18 @@ impl CmcQuantApp {
                     cooldown_key,
                     records,
                 } => {
-                    if records.is_empty() {
-                        if let Some(ck) = cooldown_key {
-                            self.alert_cooldowns.release(&ck);
-                        }
-                        continue;
-                    }
                     let ok_cnt = records.iter().filter(|r| r.success).count();
                     let total = records.len();
                     if ok_cnt == 0 {
                         if let Some(ck) = cooldown_key {
                             self.alert_cooldowns.release(&ck);
+                            if ck.starts_with("custom:") {
+                                self.custom_rule_state.rearm(&ck);
+                            }
                         }
+                    }
+                    if records.is_empty() {
+                        continue;
                     }
                     let ch_names: Vec<&str> = records.iter().map(|r| r.channel.label()).collect();
                     if ok_cnt == total {
@@ -1067,15 +1190,37 @@ impl CmcQuantApp {
         }
     }
 
-    fn schedule_smart_repaint(&self, ctx: &egui::Context) {
+    /// Poll intervals after applying the monthly credit budget.
+    fn budget_plan(&self) -> BudgetPlan {
+        let liq = self
+            .liquidity_alert_rule
+            .enabled
+            .then_some(self.liquidity_interval_secs as f64);
+        match &self.key_info {
+            Some(info) if info.credit_limit_monthly > 0 => credit_budget::plan_intervals(BudgetInput {
+                credits_left: info.credits_left_month,
+                credit_limit_monthly: info.credit_limit_monthly,
+                secs_until_reset: credit_budget::secs_until_reset(
+                    info.credit_reset_utc.as_deref(),
+                    Utc::now(),
+                ),
+                tick_cost: self.tick_cost_estimate,
+                tick_interval_secs: self.poll_interval_secs as f64,
+                liquidity_cost: self.liquidity_cost_estimate,
+                liquidity_interval_secs: liq,
+            }),
+            _ => BudgetPlan::unbudgeted(self.poll_interval_secs as f64, liq),
+        }
+    }
+
+    fn schedule_smart_repaint(&self, ctx: &egui::Context, plan: &BudgetPlan) {
         if self.in_flight_ticks || self.in_flight_rwa {
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
         let mut next_wake = Duration::from_secs(1);
-        if self.polling_enabled && self.has_api_key() {
-            let safe_secs = sanitize_f32(self.poll_interval_secs, 5.0, 120.0, 15.0);
-            let interval = Duration::from_secs_f32(safe_secs);
+        if self.polling_enabled && self.has_api_key() && !plan.exhausted {
+            let interval = Duration::from_secs_f64(plan.tick_interval_secs);
             let remaining = interval.saturating_sub(self.last_poll.elapsed());
             next_wake = next_wake.min(remaining.max(Duration::from_millis(100)));
         }
@@ -1090,6 +1235,7 @@ impl CmcQuantApp {
 
     fn render_left_sidebar(&mut self, ctx: &egui::Context) -> bool {
         let mut settings_dirty = false;
+        let sidebar_interval = self.budget_plan().tick_interval_secs;
 
         let active_anomalies = self
             .trackers
@@ -1278,7 +1424,7 @@ impl CmcQuantApp {
                     ui.label(
                         RichText::new(format!(
                             "주기 {:.0}초 · {}",
-                            self.poll_interval_secs, self.status_message
+                            sidebar_interval, self.status_message
                         ))
                         .size(10.5_f32)
                         .color(TEXT_SECONDARY),
@@ -1484,23 +1630,39 @@ impl eframe::App for CmcQuantApp {
         }
         self.handle_keyboard_shortcuts(ctx);
 
-        let safe_poll_secs = sanitize_f32(self.poll_interval_secs, 5.0, 120.0, 15.0);
-        if self.polling_enabled
-            && self.has_api_key()
-            && self.last_poll.elapsed() >= Duration::from_secs_f32(safe_poll_secs)
-        {
-            self.trigger_tick_poll();
+        let plan = self.budget_plan();
+        if plan.exhausted {
+            if !self.budget_exhausted_notified && self.has_api_key() {
+                self.budget_exhausted_notified = true;
+                self.status_message = format!(
+                    "! 크레딧 예비분({}) 도달 — 자동 폴링 중지",
+                    plan.reserve_credits
+                );
+                self.toast = Some(ToastNotice::new(
+                    "CMC 월간 크레딧이 예비분 이하라 자동 폴링을 멈췄습니다. 수동 갱신(R)은 가능합니다.",
+                    ToastKind::Error,
+                ));
+            }
+        } else {
+            self.budget_exhausted_notified = false;
+            if self.polling_enabled
+                && self.has_api_key()
+                && self.last_poll.elapsed() >= Duration::from_secs_f64(plan.tick_interval_secs)
+            {
+                self.trigger_tick_poll();
+            }
+
+            if let Some(liq_secs) = plan.liquidity_interval_secs {
+                if self.polling_enabled
+                    && self.has_api_key()
+                    && self.last_liquidity_auto_poll.elapsed() >= Duration::from_secs_f64(liq_secs)
+                {
+                    self.trigger_rwa_refresh(false);
+                }
+            }
         }
 
-        if self.polling_enabled
-            && self.has_api_key()
-            && self.liquidity_alert_rule.enabled
-            && self.last_liquidity_auto_poll.elapsed() >= Duration::from_secs(60)
-        {
-            self.trigger_rwa_refresh(false);
-        }
-
-        self.schedule_smart_repaint(ctx);
+        self.schedule_smart_repaint(ctx, &plan);
 
         let mut settings_dirty = self.render_left_sidebar(ctx);
         let mut secrets_dirty = false;
@@ -1582,6 +1744,7 @@ impl eframe::App for CmcQuantApp {
                         self.tick_counter = 0;
                         self.anomalies.clear();
                         self.alert_cooldowns.clear();
+                        self.custom_rule_state.clear();
                         self.db_worker.send(DbWriteCommand::ClearLiveStats);
                         self.sync_mcp_anomalies();
                         self.toast = Some(ToastNotice::new(
@@ -1648,6 +1811,12 @@ impl eframe::App for CmcQuantApp {
                 }
                 ActiveTab::McpSettings => {
                     let focus_key = std::mem::take(&mut self.focus_api_key_next_frame);
+                    let budget = self.budget_plan();
+                    let default_symbol = self
+                        .trackers
+                        .get(self.selected_tracker_idx)
+                        .map(|t| t.symbol.split(['/', ' ']).next().unwrap_or("BTC").to_string())
+                        .unwrap_or_else(|| "BTC".to_string());
                     let actions = render_mcp_settings_tab(
                         ui,
                         HubViewContext {
@@ -1657,6 +1826,12 @@ impl eframe::App for CmcQuantApp {
                             key_info: self.key_info.as_ref(),
                             last_latency_ms: self.last_latency_ms,
                             poll_interval_secs: &mut self.poll_interval_secs,
+                            liquidity_interval_secs: &mut self.liquidity_interval_secs,
+                            liquidity_auto_refresh: self.liquidity_alert_rule.enabled,
+                            budget,
+                            custom_rules: &mut self.custom_alert_rules,
+                            trackers: &self.trackers,
+                            default_symbol: &default_symbol,
                             z_threshold: self.z_threshold,
                             anomalies: &self.anomalies,
                             cached_mcp_json: &self.cached_mcp_json,
@@ -1670,8 +1845,11 @@ impl eframe::App for CmcQuantApp {
                     if let Some(t) = actions.new_toast {
                         self.toast = Some(t);
                     }
-                    if actions.poll_interval_changed {
+                    if actions.poll_interval_changed || actions.custom_rules_changed {
                         settings_dirty = true;
+                    }
+                    for id in &actions.touched_custom_rule_ids {
+                        self.custom_rule_state.forget_rule(*id);
                     }
                     if actions.channels_changed {
                         settings_dirty = true;
@@ -1705,6 +1883,7 @@ impl eframe::App for CmcQuantApp {
                         self.tick_counter = 0;
                         self.anomalies.clear();
                         self.alert_cooldowns.clear();
+                        self.custom_rule_state.clear();
                         self.db_worker.send(DbWriteCommand::ClearLiveStats);
                         self.sync_mcp_anomalies();
                         self.toast = Some(ToastNotice::new(
@@ -1761,14 +1940,6 @@ impl eframe::App for CmcQuantApp {
 }
 
 fn sanitize_f64(val: f64, min: f64, max: f64, fallback: f64) -> f64 {
-    if val.is_finite() {
-        val.clamp(min, max)
-    } else {
-        fallback
-    }
-}
-
-fn sanitize_f32(val: f32, min: f32, max: f32, fallback: f32) -> f32 {
     if val.is_finite() {
         val.clamp(min, max)
     } else {

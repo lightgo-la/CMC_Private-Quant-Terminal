@@ -43,6 +43,21 @@ pub fn resolve_project_file(filename: &str) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(filename))
 }
 
+/// True when the `.env` file itself (not the process environment) holds a non-empty `key=`.
+pub fn dotenv_file_has_key(key: &str) -> bool {
+    let prefix = format!("{key}=");
+    std::fs::read_to_string(resolve_project_file(".env"))
+        .map(|content| {
+            content.lines().any(|raw| {
+                let line = raw.trim();
+                let line = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+                line.strip_prefix(&prefix)
+                    .is_some_and(|v| !v.trim().trim_matches('"').trim_matches('\'').is_empty())
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// Reads an environment variable from process env or `.env` resolved via `resolve_project_file`.
 pub fn read_config_env_var(key: &str) -> String {
     if let Ok(val) = std::env::var(key) {
