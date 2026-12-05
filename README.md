@@ -32,7 +32,7 @@ Rust + `eframe`/`egui` + `egui_extras` + `egui_plot` 기반의 **실시간 CMC L
   - Meta는 24시간 대화 창 밖에서 먼저 보내는 메시지를 **승인된 템플릿**으로만 전달합니다. 본문에 `{{1}}` 변수 하나가 있는 템플릿 이름을 넣으세요.
   - 일시적 실패(연결 오류·5xx·429)만 한 번 재시도하고, 429는 `retry_after`를 지킵니다. 토큰·chat_id 오류 같은 4xx는 바로 실패로 기록합니다.
   - 발송 오류 문구에서 요청 URL과 토큰·웹훅 비밀값을 지운 뒤 로그·SQLite에 남깁니다. 예전 버전이 남긴 로그도 시작할 때 지웁니다.
-- **CMC 크레딧 예산**: 폴링 간격은 사용자가 정한 값(60초~1시간)을 하한으로 하고, `/v1/key/info`의 남은 크레딧과 월 리셋 시각을 보고 **리셋까지 버티도록 자동으로 늘립니다.** 각 응답의 `status.credit_count`로 실제 사용량을 셉니다(이상치 폴링 ≈3, 유동성 갱신 ≈7 크레딧). 남은 크레딧이 예비분(월 한도의 1%, 최소 50) 이하가 되면 자동 폴링을 멈춥니다.
+- **CMC 크레딧 예산**: 폴링 간격은 사용자가 정한 값(60초~1시간)을 하한으로 하고, `/v1/key/info`의 남은 크레딧과 월 리셋 시각을 보고 **리셋까지 버티도록 자동으로 늘립니다.** 각 응답의 `status.credit_count`로 실제 사용량을 셉니다(이상치 폴링 ≈3, 유동성 갱신 ≈6 크레딧). 남은 크레딧이 예비분(월 한도의 1%, 최소 50) 이하가 되면 자동 폴링을 멈춥니다.
   - 참고: Basic 플랜(월 15,000 크레딧)에서 예전 기본값(15초)은 약 20시간 만에 한 달 치를 썼습니다.
 - **로컬 MCP 브릿지** `127.0.0.1:8787`: `GET /mcp/anomalies`, `GET /mcp/liquidity`, `POST /mcp`(JSON-RPC 2.0, 배치 요청 지원, `GET /mcp`는 405), `symbol`·`min_abs_z` 필터, 로컬 `Host` 검증.
 
@@ -56,6 +56,6 @@ Copy-Item target\release\cmc_private_quant_terminal.exe "target\release\CMC Priv
 # 테스트 (실제 CMC를 부르는 라이브 테스트는 기본 제외)
 cargo test
 
-# 라이브 CMC 테스트 (CMC_API_KEY 필요, 약 11 크레딧 사용)
+# 라이브 CMC 테스트 (CMC_API_KEY 필요, 약 9 크레딧 사용)
 cargo test --test qc_qa_suite -- --ignored qa_04
 ```

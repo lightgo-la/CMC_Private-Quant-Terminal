@@ -2,7 +2,7 @@
 //! the quota resets, instead of letting a fixed fast interval exhaust the plan in hours.
 //!
 //! Reference numbers (Basic plan observed 2026-12-05): 15,000 credits/month. A tick poll costs
-//! 3 credits (listings + 2 DEX calls) and a liquidity refresh 7 credits (quotes + 6 DEX calls),
+//! 3 credits (listings + 2 DEX calls) and a liquidity refresh 6 credits (quotes + 5 DEX calls),
 //! so the old 15 s default burned ~720 credits/hour and emptied the month in ~20 hours.
 
 use chrono::{DateTime, Datelike, TimeZone, Utc};
@@ -13,7 +13,7 @@ pub const MAX_USER_INTERVAL_SECS: f64 = 3_600.0;
 /// Upper bound for a budget-stretched interval (one poll per day).
 pub const MAX_STRETCHED_INTERVAL_SECS: f64 = 86_400.0;
 pub const DEFAULT_TICK_CREDITS: f64 = 3.0;
-pub const DEFAULT_LIQUIDITY_CREDITS: f64 = 7.0;
+pub const DEFAULT_LIQUIDITY_CREDITS: f64 = 6.0;
 pub const DEFAULT_TICK_INTERVAL_SECS: f64 = 300.0;
 pub const DEFAULT_LIQUIDITY_INTERVAL_SECS: f64 = 900.0;
 

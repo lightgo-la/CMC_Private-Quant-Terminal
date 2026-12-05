@@ -333,18 +333,20 @@ impl CmcApiClient {
         Ok(parse_cmc_dex_pool_items(&body, Some(dex_slug), Some(network_slug)))
     }
 
+    /// Pools of one base asset on one DEX. CMC requires `dex_slug` (or `dex_id`) here: without
+    /// it the endpoint answers 400 "Please provide either a dex id or dex slug." (observed
+    /// 2026-12-05 — the earlier query without it never returned a pool).
     async fn fetch_targeted_asset_dex_pools(
         &self,
+        dex_slug: &str,
         network_slug: &str,
         base_symbol: &str,
     ) -> Result<Vec<DexPoolEntry>, String> {
-        let url = format!(
-            "{CMC_BASE_URL}/v4/dex/spot-pairs/latest?network_slug={network_slug}&base_asset_symbol={base_symbol}&limit=10"
-        );
+        let url = targeted_dex_url(dex_slug, network_slug, base_symbol);
         let body = self
             .get_cmc_json_with_retry(&url, &format!("DEX {base_symbol}/{network_slug}"))
             .await?;
-        Ok(parse_cmc_dex_pool_items(&body, None, Some(network_slug)))
+        Ok(parse_cmc_dex_pool_items(&body, Some(dex_slug), Some(network_slug)))
     }
 
     pub async fn fetch_live_liquidity_snapshots(
@@ -378,7 +380,6 @@ impl CmcApiClient {
             sol_ray_res,
             rwa_paxg_dex_res,
             rwa_ondo_dex_res,
-            rwa_usdy_dex_res,
             binance_res,
             bybit_res,
             okx_res,
@@ -389,9 +390,9 @@ impl CmcApiClient {
             self.fetch_dex_pools("uniswap-v3", "ethereum"),
             self.fetch_dex_pools("uniswap-v3", "arbitrum"),
             self.fetch_dex_pools("raydium", "solana"),
-            self.fetch_targeted_asset_dex_pools("ethereum", "PAXG"),
-            self.fetch_targeted_asset_dex_pools("ethereum", "ONDO"),
-            self.fetch_targeted_asset_dex_pools("solana", "USDY"),
+            // USDY on solana/raydium returned no pools (2026-12-05) while costing a credit.
+            self.fetch_targeted_asset_dex_pools("uniswap-v3", "ethereum", "PAXG"),
+            self.fetch_targeted_asset_dex_pools("uniswap-v3", "ethereum", "ONDO"),
             fetch_binance_spot_quotes(&self.http),
             fetch_bybit_spot_quotes(&self.http),
             fetch_okx_spot_quotes(&self.http),
@@ -462,18 +463,18 @@ impl CmcApiClient {
         }
 
         let mut all_pools: Vec<DexPoolEntry> = Vec::new();
-        for (label, res, is_optional_targeted) in [
-            ("Uniswap-Eth", eth_uni_res, false),
-            ("Uniswap-Arb", arb_uni_res, false),
-            ("Raydium-Sol", sol_ray_res, false),
-            ("DEX-PAXG", rwa_paxg_dex_res, true),
-            ("DEX-ONDO", rwa_ondo_dex_res, true),
-            ("DEX-USDY", rwa_usdy_dex_res, true),
+        // Every DEX failure is reported: silently dropping the targeted ones hid that they
+        // had never worked.
+        for (label, res) in [
+            ("Uniswap-Eth", eth_uni_res),
+            ("Uniswap-Arb", arb_uni_res),
+            ("Raydium-Sol", sol_ray_res),
+            ("DEX-PAXG", rwa_paxg_dex_res),
+            ("DEX-ONDO", rwa_ondo_dex_res),
         ] {
             match res {
                 Ok(mut pools) => all_pools.append(&mut pools),
-                Err(e) if !is_optional_targeted => partial_warnings.push(format!("{label}: {e}")),
-                Err(_) => {}
+                Err(e) => partial_warnings.push(format!("{label}: {e}")),
             }
         }
 
@@ -573,6 +574,12 @@ impl CmcApiClient {
             ))
         }
     }
+}
+
+fn targeted_dex_url(dex_slug: &str, network_slug: &str, base_symbol: &str) -> String {
+    format!(
+        "{CMC_BASE_URL}/v4/dex/spot-pairs/latest?dex_slug={dex_slug}&network_slug={network_slug}&base_asset_symbol={base_symbol}&limit=10"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1190,6 +1197,13 @@ mod tests {
         assert!((b.volume_24h_usd - 997_000.0).abs() < 1e-6);
         assert_eq!(k.price_usd, 2642.05, "USD books are untouched");
         assert!(!b.aggregate);
+    }
+
+    #[test]
+    fn test_targeted_dex_query_names_the_dex() {
+        let url = targeted_dex_url("uniswap-v3", "ethereum", "PAXG");
+        assert!(url.contains("dex_slug=uniswap-v3"), "{url}");
+        assert!(url.contains("network_slug=ethereum") && url.contains("base_asset_symbol=PAXG"));
     }
 
     #[test]

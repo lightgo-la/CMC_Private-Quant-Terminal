@@ -643,7 +643,7 @@ fn render_cmc_api_and_mcp_card(
                         .suffix("초")
                         .fixed_decimals(0),
                 )
-                .on_hover_text("유동성 알림을 켰을 때만 자동 갱신합니다 (회당 약 7 크레딧).")
+                .on_hover_text("유동성 알림을 켰을 때만 자동 갱신합니다 (회당 약 6 크레딧).")
                 .changed()
             {
                 actions.poll_interval_changed = true;

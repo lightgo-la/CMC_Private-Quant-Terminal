@@ -599,10 +599,10 @@ async fn qa_03_mcp_http_and_jsonrpc_bridge_95_scenarios() {
 }
 
 /// Hits the real CMC Pro API with the key from `.env` / the environment and spends credits
-/// (about 1 + 3 + 7 per run), so it is excluded from the default `cargo test`.
+/// (about 3 + 6 per run), so it is excluded from the default `cargo test`.
 /// Run explicitly with: `cargo test --test qc_qa_suite -- --ignored qa_04`
 #[tokio::test]
-#[ignore = "live CMC API: needs CMC_API_KEY and network, consumes ~11 credits"]
+#[ignore = "live CMC API: needs CMC_API_KEY and network, consumes ~9 credits"]
 async fn qa_04_live_cmc_api_5_scenarios() {
     let api_key = load_api_key_from_env_or_dotenv();
     assert!(
